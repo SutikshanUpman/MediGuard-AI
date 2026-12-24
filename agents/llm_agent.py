@@ -159,14 +159,20 @@ def build_user_prompt(
     return "\n".join(lines)
 
 
+def _parse_retry_after(headers: Any) -> Tuple[Optional[str], Optional[float]]:
+    raw = headers.get("retry-after") or headers.get("Retry-After") if headers else None
+    if raw is None:
+        return None, None
+    try:
+        return str(raw), float(raw)
+    except ValueError:
+        return str(raw), None
+
+
 def _retry_after_seconds(headers: Any, attempt: int) -> float:
-    if headers is not None:
-        raw = headers.get("retry-after") or headers.get("Retry-After")
-        if raw is not None:
-            try:
-                return max(1.0, float(raw)) + 0.5
-            except ValueError:
-                pass
+    _, numeric = _parse_retry_after(headers)
+    if numeric is not None:
+        return max(1.0, numeric) + 0.5
     return min(60.0, 4.0 * (2 ** attempt))
 
 
@@ -294,14 +300,9 @@ class LLMAgent:
 
                 if status == 429:
                     body_low = (resp.text or "").lower()
-                    raw_ra = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
-                    ra_val: Optional[float] = None
-                    if raw_ra is not None:
-                        try:
-                            ra_val = float(raw_ra)
-                        except ValueError:
-                            ra_val = None
+                    raw_ra, ra_val = _parse_retry_after(resp.headers)
                     is_daily = any(tok in body_low for tok in ("per day", "rpd", "tpd", "daily"))
+                    # Fail fast on daily quota caps or waits >60s instead of sleeping into a timeout.
                     if is_daily or (ra_val is not None and ra_val > 60.0):
                         self.api_errors += 1
                         raise RuntimeError(
@@ -347,7 +348,7 @@ class LLMAgent:
         self,
         task: str,
         feature_summary: Any,
-        recent_actions: Optional[List[Tuple[Any, float]]] = None,
+        recent_actions: Optional[List[Any]] = None,
     ) -> Tuple[Any, str]:
         """Query the LLM and return ``(action, reasoning)``."""
         messages = [

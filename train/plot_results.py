@@ -48,8 +48,11 @@ def _collect_data(models_dir: Path, reports_dir: Path, timeline_seed: int = 3000
             oacts = []
             for _ in range(probe.episode_length):
                 probe.step([0] * 4 if task == "triage" else 0)
-                c = probe.get_ground_truth_conditions()
-                oacts.append([_opt_action(ci) for ci in c] if isinstance(c, list) else _opt_action(c))
+                conds = probe.get_ground_truth_conditions()
+                if isinstance(conds, list):
+                    oacts.append([_opt_action(c) for c in conds])
+                else:
+                    oacts.append(_opt_action(conds))
             oenv = MediGuardEnv(task=task, seed=seed, randomize=True)
             oenv.reset()
             for oa in oacts:

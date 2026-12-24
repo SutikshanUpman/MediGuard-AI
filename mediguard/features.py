@@ -75,7 +75,8 @@ class CausalPatientTracker:
 
         arr = np.asarray(self._buffer, dtype=np.float64)
 
-        # Strictly causal label-free rolling median baseline.
+        # Causal rolling median over past-and-present readings only (never reads
+        # future steps or condition labels, and resists 1-2 step sensor glitches).
         baseline_slice = arr[-self.baseline_window :]
         rolling_median = np.median(baseline_slice, axis=0)
         signed_deltas = norm - rolling_median

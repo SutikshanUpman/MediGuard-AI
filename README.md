@@ -1,61 +1,48 @@
 # MediGuard-AI
 
-**Context-aware ICU patient monitoring — an OpenEnv-compliant RL environment and benchmark comparing rule-based heuristics, a zero-shot Groq LLM (`qwen/qwen3.8-27b`), and trained PyTorch PPO policies (frame-stacked MLP & permutation-equivariant DeepSets).**
+**Context-aware ICU patient monitoring — an OpenEnv-compliant RL environment and benchmark comparing rule-based heuristics, PyTorch PPO policies (frame-stacked MLP & permutation-equivariant DeepSets), and a pluggable OpenAI-compatible LLM harness.**
 
-> Built from the original Meta PyTorch × Scaler OpenEnv Hackathon 2026 submission (archived on branch `hackathon`), then refactored for causal integrity, reward-grader alignment, multi-seed domain randomization, and local RTX 4060 RL training.
-
----
-
-## Architecture
-
-Both the RL agents, the rule-based baseline, and the LLM observe the **exact same strictly causal, label-free feature summary** (`mediguard/features.py`) — rolling median baseline over the last 15 steps, signed deltas, scalar `baseline_delta`, OLS trend slopes over 8 steps, and activity context. No ground-truth labels, no future leakage, no elapsed-clock (`step_frac`) feature, and no patient slot index are exposed.
-
-```mermaid
-flowchart LR
-    Sim["PatientSimulator<br/>(5 patient types, optional domain randomization)"] --> Feat["CausalPatientTracker<br/>(15-step rolling median + 8-step OLS slopes)"]
-    Feat --> Env["MediGuardEnv<br/>(OpenEnv dict API + aligned graders)"]
-    Feat --> Gym["MediGuardGymEnv<br/>(149-d causal K=8 frame stack, no step_frac)"]
-    Feat --> Base["Rule-Based Baseline<br/>(agents/baseline.py)"]
-    Feat --> LLM["Groq LLM Agent<br/>(httpx REST, qwen/qwen3.8-27b, paced)"]
-    Gym --> PPO["PyTorch PPO (RTX 4060)<br/>MLP (T1/T2) · DeepSets (T3)"]
-    Env --> Server["server/app.py<br/>FastAPI OpenEnv REST + Gradio Demo"]
-    Base --> Server
-    PPO --> Server
-    LLM --> Server
-```
+> Originally built for the Meta PyTorch × Scaler OpenEnv Hackathon 2026 (archived on branch `hackathon`), then refactored for strict causal integrity, 3-action reward-grader alignment, multi-seed domain randomization, and local RTX 4060 RL training.
 
 ---
 
-## Three Tasks & Strict 3-Action Optimality
+## 50-Seed Held-Out Test Benchmark (`seeds 30000–30049`, `randomize=True`)
 
-Every action has a **unique physiological regime** where it is strictly optimal — `VERIFY` never collapses into a dead action:
+All agents are evaluated strictly on unseen, domain-randomized episodes (varied personal baselines, crisis windows, sepsis onset times, and shuffled triage ward slots). Neither PPO nor the LLM receives `step_frac`, elapsed clock hints, ground-truth labels, or patient slot indices.
 
-| Action | `STABLE` | `BORDERLINE` | `EMERGENCY` |
-|---|:---:|:---:|:---:|
-| `0` — **IGNORE** | **`+0.2`** | `-0.2` | `-1.0` |
-| `1` — **VERIFY** | `-0.1` | **`+0.7`** | `+0.3` |
-| `2` — **ALERT** | `-0.5` | `+0.2` | **`+1.0`** |
+| Task | Architecture | Rule-Based Baseline | Trained PPO | Gain vs. Baseline | Omniscient Oracle | `seed=42` PPO |
+|---|---|---:|---:|---:|---:|---:|
+| **Suppression** (3 seeds) | Frame-stacked MLP (`149-d`) | `0.6449 ± 0.1159` | **`0.8051 ± 0.0172`** | **`+0.1602`** | `1.0000` | `0.850–0.916` |
+| **Deterioration** (3 seeds) | Frame-stacked MLP (`149-d`) | `0.5800 ± 0.1303` | **`0.9771 ± 0.0040`** | **`+0.3971`** | `1.0000` | **`1.000`** |
+| **Triage** (2 complete seeds*) | Equivariant DeepSets | `0.7325 ± 0.0641` | **`0.9022 ± 0.0041`** | **`+0.1697`** | `1.0000` | `0.935–0.946` |
 
-- **Activity multipliers:** eating (`0.40x`) and walking (`0.50x`) discount false-alarm penalties; distressed (`1.25x`) and falling (`1.60x`) amplify emergency rewards/misses.
-- **Alarm fatigue fix:** triggers only on **false alerts** (`ALERT` on `STABLE`, `> 5` in the last 30 steps → `0.6x` multiplier on **positive** rewards only; negative penalties are never softened).
-- **Personalization bonus:** `+0.2` for `IGNORE` on `STABLE` after step 20.
-- **Domain randomization (`randomize=True`):** randomizes baselines, sepsis onset (`10–30`), crisis windows (`16–45`), and triage patient slot ordering so RL agents cannot memorize timestep 30 or patient index `P2`.
+*\*A 3rd `triage` training seed stopped at update 75 (`test50 = 0.8830 ± 0.0202`, excluded from the 2-seed mean).*
 
-| Task | Ward Composition | Challenge | Grader Formula |
-|---|---|---|---|
-| **1. Suppression** (Easy) | 1 `hypertensive` | High baseline BP, strong benign eating/walking spikes, 1–2 step single-vital self-correcting sensor artifacts (`p=0.21`), softened coherent 6-vital crisis | F1 of sensitivity & specificity (`VERIFY` credited on `BORDERLINE`, penalized `0.7` FP on `STABLE`) |
-| **2. Deterioration** (Medium) | 1 `deteriorating` | Gradual sepsis drift (temp/HR/RR up, SpO2/BP down) over 60 steps | `0.40 × borderline_detect` (`VERIFY`/`ALERT` ≥ `borderline_onset`) + `0.60 × emergency_escalate` (`ALERT` ≥ `emergency_onset`), 15-step window, minus false-`ALERT` penalty (`>8%` on `STABLE`) |
-| **3. Triage** (Hard) | `healthy`, `hypertensive`, `post_op`, `deteriorating` (shuffled) | Rank 4 concurrent patients with false-alarm distractors (`hypertensive` crisis + artifacts, `post_op` benign single-vital excursions) | `0.50 × tie-aware NDCG@4` + `0.30 × ALERT-F1` + `0.20 × responsiveness` − concentration penalty (differentiable steps only) − hesitation penalty |
+On held-out `seed=30000` (`randomize=True`), the selected clean checkpoints score:
+- **Suppression:** `0.8674` (vs. Baseline `0.6526`)
+- **Deterioration:** `1.0000` (vs. Baseline `0.5067`)
+- **Triage (DeepSets):** `0.9097` (vs. Baseline `0.7125`)
+
+![Held-Out 50-Seed Benchmark Comparison](reports/plots/benchmark_test50.png)
+
+![PPO Learning Curves on Randomized Val-20](reports/plots/ppo_learning_curves.png)
+
+![PPO Action Timelines vs Ground-Truth Patient Condition](reports/plots/action_timelines.png)
+
+Key behaviors visible in `action_timelines.png` (`seed=30000`):
+- **Suppression:** ignores a single-vital SpO2 probe glitch at step 26, fires `ALERT` across crisis steps 37–44, and drops cleanly back to `IGNORE`.
+- **Deterioration:** textbook `IGNORE` (steps 1–29) → `VERIFY` on the first `BORDERLINE` step (30) → `ALERT` at step 38 → holds through `EMERGENCY` with zero `STABLE` false alarms.
+- **Triage (DeepSets):** clean `IGNORE → VERIFY → ALERT` staircase on the deteriorating patient (`P0`).
 
 ---
 
-## Caught in the Act: Trajectory Plots Expose `VERIFY` Specification Gaming
+## Caught in the Act: Fixing `VERIFY` Specification Gaming (`33.2% → 3.3%`)
 
-During Phase 3, `train_ppo.py` originally saved `best.pt` by **`val_score_mean`**. On Task 2 (`deterioration`), **seed 2** peaked at `val_score = 0.9987` on **update 15** (while entropy was still high at `0.747` and `val_reward` lagged behind at `0.659`). Inspecting the trajectory plot revealed why: Task 2's onset-delay grader only penalizes false `ALERT`s on `STABLE` — not false `VERIFY`s — so the early checkpoint spammed `VERIFY` across healthy steps to catch onset immediately!
+During training, `best.pt` was initially selected by raw **`val_score_mean`**. On Task 2 (`deterioration`), early high-entropy checkpoints (e.g., update 15 on seed 2: `val_score = 0.9987`, `val_reward = 0.659`) gamed a blind spot in the onset-delay grader: false `ALERT`s on `STABLE` steps were penalized, **but false `VERIFY`s were not**, so the policy spammed `VERIFY` on healthy steps to guarantee zero detection delay.
 
-**Fix applied:** switched `best.pt` selection in [train_ppo.py](train/train_ppo.py) to **`val_reward_mean`** (tie-break by `val_score_mean`) and promoted the already-saved `upd=120` `last.pt` checkpoints across all 3 seeds — cutting false-`VERIFY` spam on `STABLE` steps by **10× (`33.2% → 3.3%`)** while keeping `seed=42` at **`1.000`** and `false_alert = 0.0%`:
+Switching checkpoint selection in [train/train_ppo.py](train/train_ppo.py) to **`val_reward_mean`** (tie-break by `val_score_mean`) and promoting the converged `upd=120` checkpoints cut false-`VERIFY` spam on `STABLE` steps by **10×** while holding `false_alert = 0.0%` and `seed=42 = 1.000`:
 
-| Seed | Old `best.pt` (`val_score` pick) | Promoted Clean `best.pt` (`upd=120`) | False-`VERIFY` Reduction |
+| Seed | Old `best.pt` (`val_score` pick) | Clean `best.pt` (`upd=120`, high `val_reward`) | False-`VERIFY` Drop |
 |---:|---|---|---:|
 | `0` | `score=0.9821`, `r=0.6844`, `false_verify=4.6%` | `score=0.9747`, `r=0.6853`, **`false_verify=2.1%`** | `2.2×` |
 | `1` | `score=0.9816`, `r=0.6621`, `false_verify=40.3%` | **`score=0.9827`**, `r=0.6832`, **`false_verify=6.5%`** | `6.2×` |
@@ -64,87 +51,90 @@ During Phase 3, `train_ppo.py` originally saved `best.pt` by **`val_score_mean`*
 
 ---
 
-## 50-Seed Held-Out Test Benchmark (`seeds 30000–30049`, `randomize=True`)
+## Architecture & Environment Design
 
-- **Tasks 1 & 2:** Frame-stacked MLP Actor-Critic (`8 × 18 + 5 = 149` causal dims, `128×128` Tanh), 3 RL seeds × 460,800 env steps each.
-- **Task 3:** **Strictly permutation-equivariant DeepSets Actor-Critic** — shared per-patient encoder → symmetric leave-one-out `[mean, max]` ward pool → shared **3-logit** policy head (verified across all `4! = 24` permutations in [test_rl.py](tests/test_rl.py), `atol=1e-5`).
+Every agent observes the **exact same strictly causal, label-free feature summary** from [mediguard/features.py](mediguard/features.py): a 15-step rolling median baseline (resistant to 1–2 step glitches without peeking at future steps or condition labels), signed deltas, scalar `baseline_delta`, 8-step OLS trend slopes, and activity context.
 
-| Task | Rule-Based Baseline | Trained PPO (Clean Checkpoints) | Gain | Omniscient Oracle | `seed=42` PPO |
-|---|---:|---:|---:|---:|---:|
-| **Suppression** (3 seeds) | `0.6449 ± 0.1159` | **`0.8051 ± 0.0172`** | **`+0.1602`** | `1.0000` | `0.850–0.916` |
-| **Deterioration** (3 seeds) | `0.5800 ± 0.1303` | **`0.9771 ± 0.0040`** | **`+0.3971`** | `1.0000` | **`1.000`** |
-| **Triage DeepSets** (2 complete seeds*) | `0.7325 ± 0.0641` | **`0.9022 ± 0.0041`** | **`+0.1697`** | `1.0000` | `0.935–0.946` |
-
-*\*A 3rd `triage` seed was canceled at update 75 (partial local checkpoint `test50 = 0.8830 ± 0.0202`, not included in the 2-seed mean).*
-
-### Visual Diagnostics
-
-![PPO Learning Curves on Randomized Val-20](reports/plots/ppo_learning_curves.png)
-
-![Held-Out 50-Seed Benchmark Comparison](reports/plots/benchmark_test50.png)
-
-![PPO Action Timelines vs Ground-Truth Patient Condition](reports/plots/action_timelines.png)
-
-In `action_timelines.png` (`test seed=30000`):
-- **Suppression:** ignores the single-vital SpO2 probe artifact dip at step 26, fires `ALERT` across crisis steps 37–44, drops cleanly back to `IGNORE`.
-- **Deterioration (clean `last.pt`):** textbook `IGNORE` (steps 1–29) → **`VERIFY`** on the exact first `BORDERLINE` step (30) → **`ALERT`** at step 38 → holds through `EMERGENCY` with zero `STABLE` false alarms.
-- **Triage (DeepSets):** clean `IGNORE → VERIFY → ALERT` staircase on the deteriorating patient (`P0`).
-
----
-
-## `seed=30000` Comparison: Baseline vs. Groq LLM vs. PPO
-
-To respect Groq's **100 RPD / 10 RPM / 8K TPM** free-tier limits, [eval.py](eval.py) paces calls (`6.5s` default, `7.0s` triage), uses pure-Python `httpx` with `qwen/qwen3.8-27b` (`reasoning_effort="none"`, `max_completion_tokens=128`, `response_format={"type": "json_object"}`), disables silent fallbacks (`--no-fallback`), and merges results incrementally into [reports/llm_eval.json](reports/llm_eval.json) (**1 task per daily reset**).
-
-| Task (`seed=30000`, `randomize=True`) | Rule-Based Baseline | Groq LLM (`qwen/qwen3.8-27b`, non-reasoning) | Trained PPO |
-|---|---:|---:|---:|
-| **Suppression** | `0.6526` (`r=0.580`) | *Pending (clinical-units rerun)* | **`0.8674`** (`r=0.608`) |
-| **Deterioration** | `0.5067` (`r=0.632`) | *Pending (Day 2)* | **`1.0000`** (`r=0.676`) |
-| **Triage** | `0.7125` (`r=0.598`) | *Pending (Day 3)* | **`0.9097`** (`r=0.614`) |
-
-> **Prompt-representation finding (fixed in `fe92e4e`):**
-> An initial normalized-float prompt (`v[spo=0.67]`, plus rescaled `r=0.19` in history) scored `0.0000` on `suppression` (removed from `reports/llm_eval.json` so it is not misread as the fixed prompt's score). Switching [llm_agent.py](agents/llm_agent.py) to **clinical units** (`HR=125 (+39, +6.6/step)bpm`, `SpO2=90.2 (-4.8)%`, etc.) and **removing reward leakage** (`recent_actions: IGNORE, ...` only) flipped `qwen/qwen3.8-27b` (`reasoning_effort="none"`) to **5/5 `ALERT` crisis recall** on steps 38–42 of `seed=30000` (`1,407` tokens ≈ `281 tok/call`, `239.7 ms` avg latency, `0` fallbacks/retries).
-
-**Populate all 3 full 60-step runs across three daily Groq resets (60 calls each, ~6.5–7 min per task):**
-
-```powershell
-# Reset 1 — Suppression (60 calls, ~6.5 min)
-python eval.py --agent llm --provider groq --tasks suppression --seeds 30000 --no-fallback --output reports/llm_eval.json
-
-# Reset 2 — Deterioration (60 calls, ~6.5 min)
-python eval.py --agent llm --provider groq --tasks deterioration --seeds 30000 --no-fallback --output reports/llm_eval.json
-
-# Reset 3 — Triage (60 calls, ~7.0 min)
-python eval.py --agent llm --provider groq --tasks triage --seeds 30000 --no-fallback --output reports/llm_eval.json
+```mermaid
+flowchart LR
+    Sim["PatientSimulator<br/>(domain randomization)"] --> Feat["CausalPatientTracker<br/>(15-step rolling median + 8-step slopes)"]
+    Feat --> Env["MediGuardEnv<br/>(OpenEnv API + aligned graders)"]
+    Feat --> Gym["MediGuardGymEnv<br/>(149-d K=8 frame stack, no step_frac)"]
+    Feat --> Base["Rule-Based Baseline<br/>(agents/baseline.py)"]
+    Feat --> LLM["LLM Harness<br/>(httpx, clinical units, paced)"]
+    Gym --> PPO["PyTorch PPO (RTX 4060)<br/>MLP (T1/T2) · DeepSets (T3)"]
+    Env --> Server["server/app.py<br/>FastAPI OpenEnv REST + Gradio UI"]
+    Base --> Server
+    PPO --> Server
+    LLM --> Server
 ```
 
+### Strict 3-Action Optimality
+
+Every action has a unique physiological regime where it is strictly optimal — `VERIFY` never collapses into a dead action:
+
+| Action | `STABLE` | `BORDERLINE` | `EMERGENCY` |
+|---|:---:|:---:|:---:|
+| `0` — **IGNORE** | **`+0.2`** | `-0.2` | `-1.0` |
+| `1` — **VERIFY** | `-0.1` | **`+0.7`** | `+0.3` |
+| `2` — **ALERT** | `-0.5` | `+0.2` | **`+1.0`** |
+
+- **Activity multipliers:** eating (`0.40x`) and walking (`0.50x`) discount false-alarm penalties; distressed (`1.25x`) and falling (`1.60x`) amplify emergency rewards/misses.
+- **False-alarm-only fatigue:** triggers only when false `ALERT`s (`ALERT` on `STABLE`) exceed `5` in the last `30` steps, scaling **positive** rewards by `0.6x` without softening negative penalties.
+- **Personalization bonus:** `+0.2` for `IGNORE` on `STABLE` after step 20.
+- **Equivariant triage network ([train/networks.py](train/networks.py)):** shared per-patient encoder → symmetric leave-one-out `[mean, max]` ward pool over `j != i` → shared **3-logit** policy head (verified across all `4! = 24` permutations in [tests/test_rl.py](tests/test_rl.py), `atol=1e-5`).
+
+| Task | Ward | Challenge | Grader |
+|---|---|---|---|
+| **1. Suppression** (Easy) | 1 `hypertensive` | High baseline BP, strong eating/walking excursions, 1–2 step single-vital artifacts (`p=0.21`), softened coherent 6-vital crisis | F1 of sensitivity & specificity (`VERIFY` ideal on `BORDERLINE`, `0.7` FP on `STABLE`) |
+| **2. Deterioration** (Medium) | 1 `deteriorating` | Gradual sepsis drift (temp/HR/RR up, SpO2/BP down) | `0.40 × borderline_detect` (`VERIFY`/`ALERT` ≥ `borderline_onset`) + `0.60 × emergency_escalate` (`ALERT` ≥ `emergency_onset`), 15-step window, minus false-`ALERT` penalty (`>8%` on `STABLE`) |
+| **3. Triage** (Hard) | `healthy`, `hypertensive`, `post_op`, `deteriorating` (shuffled) | Rank 4 patients with real false-alarm distractors (`hypertensive` crisis/artifacts, `post_op` benign excursions) | `0.50 × tie-aware NDCG@4` + `0.30 × ALERT-F1` + `0.20 × responsiveness` − concentration/hesitation penalties |
+
 ---
 
-## Setup & Commands (`ai-gpu` Conda Environment)
+## Pluggable LLM Harness (Groq / Ollama / OpenAI)
+
+[agents/llm_agent.py](agents/llm_agent.py) provides a lightweight OpenAI-compatible agent built on **pure-Python `httpx`** (avoiding Windows Application Control blocks on `openai`'s Rust `jiter` DLL), supporting `--provider groq|ollama|openai`, rate-limit pacing (`6.5s` / `7.0s`), `retry-after` backoff on short HTTP 429s, **fail-fast abort** on daily/long quota limits (`>60s`), `--no-fallback` scoring integrity, and incremental per-task saving in [eval.py](eval.py).
+
+- **Prompt-representation finding (targeted 5-step check on `qwen/qwen3.8-27b`, `reasoning_effort="none"`):**
+  - Sending raw normalized `[0, 1]` floats (`spo=0.67`) plus rescaled `r=0.19` reward feedback produced **0/5 `ALERT`** detections on crisis steps (dismissed as mild noise).
+  - Denormalizing the exact same causal features to **clinical units** via `NORM_RANGES` (`HR=125 (+39, +6.6/step)bpm`, `SpO2=90.2 (-4.8)%`, etc.) and **removing reward values from history** (`recent_actions: IGNORE, ...` only) flipped crisis recall to **5/5 `ALERT`** on steps 38–42 of `seed=30000` (`281 tok/call`, `239.7 ms` avg latency, `0` retries/fallbacks).
+
+Run a full episode against any OpenAI-compatible endpoint anytime:
 
 ```powershell
-# 1. Activate the GPU Conda environment (Python 3.10 + PyTorch 2.5.1+cu121 CUDA)
+python eval.py --agent llm --provider groq --tasks suppression --seeds 30000 --no-fallback --output reports/llm_eval.json
+```
+
+*(Also supports `--provider ollama --model llama3.2` for unlimited local runs and `--provider openai`.)*
+
+---
+
+## Quick Start (`ai-gpu` Conda Environment)
+
+```powershell
+# 1. Activate GPU Conda env (Python 3.10 + PyTorch 2.5.1+cu121 CUDA)
 conda activate ai-gpu
 
-# 2. Configure API key (optional — only needed for Groq LLM mode)
+# 2. Optional: configure Groq API key for LLM mode
 Copy-Item .env_example .env
 # Edit .env and set GROQ_API_KEY=...
 
-# 3. Run full test suite (37 tests: causality, oracle alignment, DeepSets equivariance, LLM mocks, REST/UI)
-pytest tests/ -v
+# 3. Run full test suite (38 tests: causality, oracle alignment, DeepSets equivariance, LLM mocks, REST/UI)
+pytest tests/ -q
 
-# 4. Run evaluation (supports --provider groq|ollama|openai, --no-fallback, --steps)
+# 4. Evaluate Baseline and trained PPO on held-out seed 30000
 python eval.py --agent baseline --tasks suppression,deterioration,triage --seeds 30000
 python eval.py --agent ppo --tasks suppression,deterioration,triage --seeds 30000
 
-# 5. Train PPO from scratch on RTX 4060 (checkpoints saved to gitignored models/)
+# 5. Train PPO from scratch on RTX 4060 (checkpoints saved under gitignored models/)
 python -m train.train_ppo --tasks suppression,deterioration,triage --seeds 0,1,2 --updates 120 --device cuda
 
 # 6. Regenerate plots (split into --collect / --plot to avoid Windows libiomp5md conflict)
 python -m train.plot_results --collect
 python -m train.plot_results --plot
 
-# 7. Launch FastAPI OpenEnv REST API + Gradio interactive UI (Rule-Based / RL Agent / Groq LLM / Manual)
+# 7. Launch FastAPI OpenEnv REST API + Gradio UI (Rule-Based / RL Agent / Groq LLM / Manual)
 uvicorn server.app:app --host 127.0.0.1 --port 7860
 ```
 
@@ -158,20 +148,20 @@ MediGuard/
 ├── agents/             # baseline, llm_agent (pure-Python httpx), rl_agent
 ├── train/              # networks (MLP + DeepSets), train_ppo, plot_results
 ├── server/             # Single deduplicated FastAPI (OpenEnv REST) + Gradio UI
-├── tests/              # test_env.py, test_rl.py, test_llm_eval.py (37 tests)
+├── tests/              # test_env.py, test_rl.py, test_llm_eval.py (38 tests)
 ├── reports/            # plots/*.png, ppo/*.json, llm_eval.json
 ├── models/             # Gitignored local .pt checkpoints (never committed)
 ├── eval.py             # Unified resumable evaluator CLI
 ├── openenv.yaml        # OpenEnv spec (app: server.app:app)
 ├── Dockerfile          # Container definition
-└── entrypoint.sh       # Server or baseline eval entrypoint
+└── entrypoint.sh       # Server or baseline evaluation entrypoint
 ```
 
-### Environment Notes (Windows 11)
-- `agents/llm_agent.py` uses pure-Python **`httpx`** against OpenAI-compatible REST endpoints instead of the `openai` SDK to avoid Windows Application Control blocking the `jiter` Rust DLL.
-- `gradio` is pinned to **`6.11.0`** in `pyproject.toml` and `requirements.txt` because `gradio>=6.34` pulls in `meteorjson`, which is also blocked by Windows Application Control.
-- `openenv.exe validate` is blocked locally by `cryptography`'s `_rust` DLL; `openenv.yaml` is validated directly in Python (`yaml.safe_load`). Local Docker Engine verification remains conditional on WSL/Docker Desktop readiness.
-- Original hackathon submission is archived on branch `hackathon` (`239e7bf`).
+### Windows 11 Environment Notes
+- `gradio` is pinned to **`6.11.0`** because `gradio>=6.34` pulls in `meteorjson`, which is blocked by Windows Application Control.
+- `agents/llm_agent.py` uses pure-Python `httpx` instead of the `openai` SDK to avoid the blocked `jiter` Rust DLL.
+- `openenv.exe validate` is blocked locally by `cryptography`'s `_rust` DLL; `openenv.yaml` is validated directly in Python (`yaml.safe_load`). Local Docker builds remain conditional on WSL/Docker Desktop engine readiness.
+- Original team hackathon submission is preserved on branch `hackathon` (`239e7bf`).
 
 ## Authors
 

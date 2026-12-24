@@ -121,6 +121,18 @@ def grade_suppression(stats: Dict) -> float:
 # ------------------------------------------------------------------ #
 
 
+def _make_episode(
+    onset: int,
+    end: int,
+    condition_history: List[PatientCondition],
+) -> Tuple[int, int, Optional[int]]:
+    em_onset = next(
+        (t for t in range(onset, end + 1) if condition_history[t] == PatientCondition.EMERGENCY),
+        None,
+    )
+    return (onset, end, em_onset)
+
+
 def _find_deterioration_episodes(
     condition_history: List[PatientCondition],
 ) -> List[Tuple[int, int, Optional[int]]]:
@@ -139,22 +151,12 @@ def _find_deterioration_episodes(
             run_len += 1
         else:
             if onset is not None and run_len >= DET_MIN_EPISODE_LEN:
-                end = onset + run_len - 1
-                em_onset = next(
-                    (t for t in range(onset, end + 1) if condition_history[t] == PatientCondition.EMERGENCY),
-                    None,
-                )
-                episodes.append((onset, end, em_onset))
+                episodes.append(_make_episode(onset, onset + run_len - 1, condition_history))
             onset = None
             run_len = 0
 
     if onset is not None and run_len >= DET_MIN_EPISODE_LEN:
-        end = onset + run_len - 1
-        em_onset = next(
-            (t for t in range(onset, end + 1) if condition_history[t] == PatientCondition.EMERGENCY),
-            None,
-        )
-        episodes.append((onset, end, em_onset))
+        episodes.append(_make_episode(onset, onset + run_len - 1, condition_history))
 
     return episodes
 

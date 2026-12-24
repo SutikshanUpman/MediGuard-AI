@@ -74,31 +74,22 @@ class PatientSimulator:
             "unstable": (80.0, 125.0, 82.0, 97.0, 17.0, 37.2),
         }
         hr, sbp, dbp, spo2, rr, temp = defaults[self.patient_type]
-
         if self.patient_type == "hypertensive":
-            # Wider randomized baseline variation so RL cannot rely on fixed thresholds.
-            self.baseline_hr = baseline_hr if baseline_hr is not None else self._jitter(hr, 14.0)
-            self.baseline_sys_bp = (
-                baseline_sys_bp if baseline_sys_bp is not None else self._jitter(sbp, 18.0)
-            )
-            self.baseline_dia_bp = (
-                baseline_dia_bp if baseline_dia_bp is not None else self._jitter(dbp, 10.0)
-            )
-            self.baseline_spo2 = float(np.clip(self._jitter(spo2, 1.5), 93.5, 99.5))
-            self.baseline_rr = self._jitter(rr, 3.0)
-            self.baseline_temp = self._jitter(temp, 0.4)
-            return
+            # Wider randomized baseline spread so agents cannot rely on fixed population cutoffs.
+            s_hr, s_sbp, s_dbp, s_spo2, s_rr, s_temp, spo2_lo = 14.0, 18.0, 10.0, 1.5, 3.0, 0.4, 93.5
+        else:
+            s_hr, s_sbp, s_dbp, s_spo2, s_rr, s_temp, spo2_lo = 8.0, 10.0, 6.0, 1.0, 2.0, 0.3, 94.0
 
-        self.baseline_hr = baseline_hr if baseline_hr is not None else self._jitter(hr, 8.0)
+        self.baseline_hr = baseline_hr if baseline_hr is not None else self._jitter(hr, s_hr)
         self.baseline_sys_bp = (
-            baseline_sys_bp if baseline_sys_bp is not None else self._jitter(sbp, 10.0)
+            baseline_sys_bp if baseline_sys_bp is not None else self._jitter(sbp, s_sbp)
         )
         self.baseline_dia_bp = (
-            baseline_dia_bp if baseline_dia_bp is not None else self._jitter(dbp, 6.0)
+            baseline_dia_bp if baseline_dia_bp is not None else self._jitter(dbp, s_dbp)
         )
-        self.baseline_spo2 = float(np.clip(self._jitter(spo2, 1.0), 94.0, 99.5))
-        self.baseline_rr = self._jitter(rr, 2.0)
-        self.baseline_temp = self._jitter(temp, 0.3)
+        self.baseline_spo2 = float(np.clip(self._jitter(spo2, s_spo2), spo2_lo, 99.5))
+        self.baseline_rr = self._jitter(rr, s_rr)
+        self.baseline_temp = self._jitter(temp, s_temp)
 
     def _initialize_events(self) -> None:
         self.deterioration_start_time = None
