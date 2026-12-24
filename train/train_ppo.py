@@ -273,13 +273,16 @@ def train_ppo_run(
                     entry[f"val_{key}"] = val_res[key]
             history.append(entry)
 
-            improved = (val_res["score_mean"] > best_val_score + 1e-6) or (
-                abs(val_res["score_mean"] - best_val_score) <= 1e-6
-                and val_res["reward_mean"] > best_val_reward
+            # Select best checkpoint by validation mean reward (tie-break by grader
+            # score) so early noisy checkpoints cannot game grader blind spots
+            # (e.g., VERIFY-spamming on STABLE steps in Task 2).
+            improved = (val_res["reward_mean"] > best_val_reward + 1e-6) or (
+                abs(val_res["reward_mean"] - best_val_reward) <= 1e-6
+                and val_res["score_mean"] > best_val_score
             )
             if improved:
-                best_val_score = val_res["score_mean"]
                 best_val_reward = val_res["reward_mean"]
+                best_val_score = val_res["score_mean"]
                 torch.save(
                     {"config": model_cfg, "state_dict": model.state_dict(), "val": val_res},
                     run_dir / "best.pt",
@@ -290,7 +293,7 @@ def train_ppo_run(
                 f"train_r={entry['train_step_reward']:.4f} "
                 f"val_r={val_res['reward_mean']:.4f} "
                 f"val_score={val_res['score_mean']:.4f}+/-{val_res['score_std']:.4f} "
-                f"ent={entry['entropy']:.3f} best={best_val_score:.4f} "
+                f"ent={entry['entropy']:.3f} best_r={best_val_reward:.4f} "
                 f"({entry['elapsed_s']:.1f}s)",
                 flush=True,
             )
@@ -319,6 +322,7 @@ def train_ppo_run(
             "ent_coef_start": ent_coef_start,
             "ent_coef_end": ent_coef_end,
         },
+        "best_val_reward": best_val_reward,
         "best_val_score": best_val_score,
         "val": val_best,
         "test50": test_best,
