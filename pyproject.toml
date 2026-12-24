@@ -4,23 +4,31 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediguard-ai"
-version = "0.1.0"
-description = "MediGuard-AI: A medical RL environment for OpenEnv"
-requires-python = ">=3.11"
+version = "0.2.0"
+description = "MediGuard-AI: Context-aware ICU patient monitoring RL environment for OpenEnv"
+requires-python = ">=3.10"
 authors = [{ name = "SutikshanUpman" }]
 dependencies = [
     "numpy>=1.26",
-    "pydantic",
-    "openai",
-    "gradio",
-    "pyyaml",
-    "setuptools",
-    "wheel",
-    "ffmpeg-python",
-    "fastapi",
-    "uvicorn[standard]",
-    "httpx",
+    "pydantic>=2.0",
+    "openai>=1.0",
+    "gradio==6.11.0",  # pinned to match uv.lock and avoid gradio>=6.34 meteorjson DLL block on Windows
+    "pyyaml>=6.0",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "httpx>=0.25",
+    "python-dotenv>=1.0",
     "openenv-core>=0.2.0",
+]
+
+[project.optional-dependencies]
+rl = [
+    "gymnasium>=0.29",
+    "torch>=2.1",
+    "matplotlib>=3.7",
+]
+dev = [
+    "pytest>=7.4",
 ]
 
 [project.scripts]
@@ -28,3 +36,4 @@ server = "server.app:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["mediguard*", "agents*", "train*", "server*"]
