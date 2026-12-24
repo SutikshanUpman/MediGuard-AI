@@ -42,39 +42,6 @@
             "fp": 1.0
           },
           "elapsed_s": 0.058
-        },
-        "llm": {
-          "agent": "llm",
-          "task": "suppression",
-          "seed": 30000,
-          "randomize": true,
-          "steps": 60,
-          "mean_reward": 0.5385416666666667,
-          "score": 0.0,
-          "metrics": {
-            "score": 0.0,
-            "f1": 0.0,
-            "sensitivity": 0.0,
-            "specificity": 1.0,
-            "tp": 0.0,
-            "fn": 9.0,
-            "tn": 51.0,
-            "fp": 0.0
-          },
-          "fallback_steps": 0,
-          "llm_stats": {
-            "provider": "groq",
-            "model": "qwen/qwen3.8-27b",
-            "calls": 60,
-            "prompt_tokens": 18043,
-            "completion_tokens": 1366,
-            "total_tokens": 19409,
-            "avg_latency_ms": 295.4,
-            "parse_errors": 0,
-            "rate_limit_retries": 0,
-            "api_errors": 0
-          },
-          "elapsed_s": 401.69
         }
       }
     },

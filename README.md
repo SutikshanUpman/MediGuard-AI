@@ -94,25 +94,28 @@ In `action_timelines.png` (`test seed=30000`):
 
 ## `seed=30000` Comparison: Baseline vs. Groq LLM vs. PPO
 
-To respect Groq's **100 RPD / 10 RPM / 8K TPM** free-tier limits, [eval.py](eval.py) paces calls (`6.5s` default, `7.0s` triage), uses pure-Python `httpx` with `qwen/qwen3.8-27b` (`reasoning_effort="none"`, `max_completion_tokens=128`, `response_format={"type": "json_object"}`), disables silent fallbacks (`--no-fallback`), and merges results incrementally into [reports/llm_eval.json](reports/llm_eval.json) (**1 task per day**).
+To respect Groq's **100 RPD / 10 RPM / 8K TPM** free-tier limits, [eval.py](eval.py) paces calls (`6.5s` default, `7.0s` triage), uses pure-Python `httpx` with `qwen/qwen3.8-27b` (`reasoning_effort="none"`, `max_completion_tokens=128`, `response_format={"type": "json_object"}`), disables silent fallbacks (`--no-fallback`), and merges results incrementally into [reports/llm_eval.json](reports/llm_eval.json) (**1 task per daily reset**).
 
-| Task (`seed=30000`, `randomize=True`) | Rule-Based Baseline | Groq LLM (`qwen/qwen3.8-27b`, non-reasoning) | Trained PPO | LLM Telemetry |
-|---|---:|---:|---:|---|
-| **Suppression** | `0.6526` (`r=0.580`) | **`0.0000`** (`sens=0.00`, `spec=1.00`, `r=0.539`) | **`0.8674`** (`r=0.608`) | `60/60` calls, `0` fallbacks, `0` retries, `19,409` tok, `295 ms` avg |
-| **Deterioration** | `0.5067` (`r=0.632`) | *Pending — Day 2 command below* | **`1.0000`** (`r=0.676`) | — |
-| **Triage** | `0.7125` (`r=0.598`) | *Pending — Day 3 command below* | **`0.9097`** (`r=0.614`) | — |
+| Task (`seed=30000`, `randomize=True`) | Rule-Based Baseline | Groq LLM (`qwen/qwen3.8-27b`, non-reasoning) | Trained PPO |
+|---|---:|---:|---:|
+| **Suppression** | `0.6526` (`r=0.580`) | *Pending (clinical-units rerun)* | **`0.8674`** (`r=0.608`) |
+| **Deterioration** | `0.5067` (`r=0.632`) | *Pending (Day 2)* | **`1.0000`** (`r=0.676`) |
+| **Triage** | `0.7125` (`r=0.598`) | *Pending (Day 3)* | **`0.9097`** (`r=0.614`) |
 
-> **Why did zero-shot non-reasoning `qwen/qwen3.8-27b` score `0.0000` on `suppression`?**
-> With `reasoning_effort="none"` and strict zero-fallback honesty, the 27B model predicted `0 (IGNORE)` on all 60 steps (`specificity = 1.00`, `sensitivity = 0.00`). Our softened multi-vital crisis moves each individual normalized vital subtly (`bdelta ≈ 0.08–0.18`), so without learned multivariate boundaries or chain-of-thought reasoning, the model dismissed the crisis as *"mild resting fluctuations."* By contrast, the compact PPO MLP (~290 KB, `< 1 ms/step`) learned the exact 6-vital coherent resting signature and achieved **`0.8674`** on the same seed (**`0.8051 ± 0.0172`** across 50 seeds).
+> **Prompt-representation finding (fixed in `fe92e4e`):**
+> An initial normalized-float prompt (`v[spo=0.67]`, plus rescaled `r=0.19` in history) scored `0.0000` on `suppression` (removed from `reports/llm_eval.json` so it is not misread as the fixed prompt's score). Switching [llm_agent.py](agents/llm_agent.py) to **clinical units** (`HR=125 (+39, +6.6/step)bpm`, `SpO2=90.2 (-4.8)%`, etc.) and **removing reward leakage** (`recent_actions: IGNORE, ...` only) flipped `qwen/qwen3.8-27b` (`reasoning_effort="none"`) to **5/5 `ALERT` crisis recall** on steps 38–42 of `seed=30000` (`1,407` tokens ≈ `281 tok/call`, `239.7 ms` avg latency, `0` fallbacks/retries).
 
-**Populate Days 2–3 (60 Groq calls each, ~6.5–7 min per task):**
+**Populate all 3 full 60-step runs across three daily Groq resets (60 calls each, ~6.5–7 min per task):**
 
 ```powershell
-# Day 2 — Deterioration (60 calls, ~6.5 min)
-python eval.py --agent all --provider groq --tasks deterioration --seeds 30000 --no-fallback --output reports/llm_eval.json
+# Reset 1 — Suppression (60 calls, ~6.5 min)
+python eval.py --agent llm --provider groq --tasks suppression --seeds 30000 --no-fallback --output reports/llm_eval.json
 
-# Day 3 — Triage (60 calls, ~7.0 min)
-python eval.py --agent all --provider groq --tasks triage --seeds 30000 --no-fallback --output reports/llm_eval.json
+# Reset 2 — Deterioration (60 calls, ~6.5 min)
+python eval.py --agent llm --provider groq --tasks deterioration --seeds 30000 --no-fallback --output reports/llm_eval.json
+
+# Reset 3 — Triage (60 calls, ~7.0 min)
+python eval.py --agent llm --provider groq --tasks triage --seeds 30000 --no-fallback --output reports/llm_eval.json
 ```
 
 ---
