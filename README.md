@@ -2,7 +2,7 @@
 
 **Context-aware ICU patient monitoring — an OpenEnv-compliant RL environment and benchmark comparing rule-based heuristics, PyTorch PPO policies (frame-stacked MLP & permutation-equivariant DeepSets), and a pluggable OpenAI-compatible LLM harness.**
 
-> Originally built for the Meta PyTorch × Scaler OpenEnv Hackathon 2026 (archived on branch `hackathon`), then refactored for strict causal integrity, 3-action reward-grader alignment, multi-seed domain randomization, and local RTX 4060 RL training.
+> Originally built for the Meta PyTorch × Scaler OpenEnv Hackathon 2026 (archived on branch `hackathon`), then refactored for strict causal integrity, 3-action reward-grader alignment, multi-seed domain randomization, and local RTX 4060 RL training — **by Sutikshan Upman**.
 
 ---
 
