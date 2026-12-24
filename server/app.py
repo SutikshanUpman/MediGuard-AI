@@ -1,21 +1,26 @@
 """
 MediGuard-AI — Unified FastAPI (OpenEnv REST) + Slim Gradio Demo.
 
-Single source of truth replacing duplicate root app.py and server/app.py.
+Supports Rule-Based, RL Agent (clean PyTorch PPO checkpoints), Groq LLM
+(pure-Python httpx, paced for free tier), and Manual modes.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import gradio as gr
 import uvicorn
+from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from agents.baseline import baseline_agent, triage_baseline
+from agents.llm_agent import LLMAgent
 from mediguard.config import (
     ACTION_LABELS,
     ACTIVITY_NAMES,
@@ -31,17 +36,59 @@ from mediguard.config import (
     denormalize_vital,
 )
 from mediguard.env import MediGuardEnv
+from mediguard.gym_wrapper import MediGuardGymEnv
+
+load_dotenv()
 
 ACTION_EMOJI = {0: "😴", 1: "🔍", 2: "🚨"}
 
-# Thread-safe shared episode state for REST endpoints.
+# Thread-safe shared episode state for REST & Gradio callbacks.
 _state_lock = threading.Lock()
-_env: Optional[MediGuardEnv] = None
+_env: Optional[Union[MediGuardEnv, MediGuardGymEnv]] = None
 _current_task: str = "suppression"
+_current_mode: str = "Rule-Based"
 _step_count: int = 0
 _total_reward: float = 0.0
 _episode_log: List[str] = []
-_last_obs: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None
+_recent_actions: List[Tuple[Any, float]] = []
+_last_obs: Optional[Any] = None
+_last_dict_obs: Optional[Any] = None
+_rl_cache: Dict[str, Any] = {}
+_llm_agent: Optional[LLMAgent] = None
+
+
+def _has_groq_key() -> bool:
+    return bool(os.getenv("GROQ_API_KEY") or os.getenv("API_KEY"))
+
+
+def _available_modes() -> List[str]:
+    modes = ["Rule-Based"]
+    if any(Path("models").glob("*/seed_*/best.pt")):
+        modes.append("RL Agent")
+    if _has_groq_key():
+        modes.append("Groq LLM")
+    modes.append("Manual")
+    return modes
+
+
+def _get_rl_agent(task: str):
+    if task in _rl_cache:
+        return _rl_cache[task]
+    from eval import _load_best_rl_agent
+
+    agent, ckpt_path = _load_best_rl_agent(task)
+    _rl_cache[task] = (agent, ckpt_path)
+    return _rl_cache[task]
+
+
+def _get_llm_agent(task: str) -> LLMAgent:
+    global _llm_agent
+    interval = 7.0 if task == "triage" else 6.5
+    if _llm_agent is None:
+        _llm_agent = LLMAgent(provider="groq", min_interval=interval)
+    else:
+        _llm_agent.min_interval = interval
+    return _llm_agent
 
 
 # ------------------------------------------------------------------ #
@@ -129,24 +176,49 @@ def _parse_action(action_raw: Any, task: str) -> Union[int, List[int]]:
     return max(0, min(2, int(action_raw)))
 
 
+def _core_env(env: Union[MediGuardEnv, MediGuardGymEnv]) -> MediGuardEnv:
+    return env._env if isinstance(env, MediGuardGymEnv) else env  # noqa: SLF001
+
+
 # ------------------------------------------------------------------ #
 # Gradio callbacks                                                   #
 # ------------------------------------------------------------------ #
 
 
 def demo_reset(task: str, seed: float, agent_mode: str):
-    global _env, _current_task, _step_count, _total_reward, _episode_log, _last_obs
+    global _env, _current_task, _current_mode, _step_count, _total_reward
+    global _episode_log, _recent_actions, _last_obs, _last_dict_obs
 
     with _state_lock:
-        _env = MediGuardEnv(task=task, seed=int(seed))
         _current_task = task
+        _current_mode = agent_mode
         _step_count = 0
         _total_reward = 0.0
-        _episode_log = [f"[RESET] task={task} seed={int(seed)} agent={agent_mode}"]
-        _last_obs = _env.reset()
-        obs = _last_obs
+        _recent_actions = []
+        randomize = int(seed) != DEFAULT_SEED
 
-    obs_display = _fmt_triage(obs) if isinstance(obs, list) else _fmt_single(obs)
+        if agent_mode == "RL Agent":
+            gym_env = MediGuardGymEnv(task=task, seed=int(seed), randomize=randomize)
+            vec_obs, _ = gym_env.reset(seed=int(seed))
+            _env = gym_env
+            _last_obs = vec_obs
+            core = _core_env(gym_env)
+            _last_dict_obs = [
+                tr._last_summary for tr in core._trackers  # noqa: SLF001
+            ]
+            # Build clean dict obs view from core tracker snapshots.
+            _last_dict_obs = _summaries_to_display_obs(core.get_feature_summary(), task)
+        else:
+            raw_env = MediGuardEnv(task=task, seed=int(seed), randomize=randomize)
+            obs = raw_env.reset(seed=int(seed))
+            _env = raw_env
+            _last_obs = obs
+            _last_dict_obs = obs
+
+        _episode_log = [f"[RESET] task={task} seed={int(seed)} agent={agent_mode}"]
+        display_obs = _last_dict_obs
+
+    obs_display = _fmt_triage(display_obs) if isinstance(display_obs, list) else _fmt_single(display_obs)
     manual = agent_mode == "Manual"
     is_triage = task == "triage"
     return (
@@ -163,14 +235,37 @@ def demo_reset(task: str, seed: float, agent_mode: str):
     )
 
 
+def _summaries_to_display_obs(summary: Any, task: str) -> Any:
+    def _one(s: Dict[str, Any]) -> Dict[str, Any]:
+        v = s["vitals"]
+        return {
+            "heart_rate": float(v[0]),
+            "systolic_bp": float(v[1]),
+            "diastolic_bp": float(v[2]),
+            "spo2": float(v[3]),
+            "respiratory_rate": float(v[4]),
+            "temperature": float(v[5]),
+            "baseline_delta": float(s["baseline_delta"]),
+            "hours_observed": float(s["step"]) / 10.0,
+            "activity": int(s["activity"]),
+        }
+
+    if task == "triage":
+        return [_one(item) for item in summary]
+    return _one(summary)
+
+
 def _choose_action(
-    env: MediGuardEnv,
-    obs: Union[Dict[str, Any], List[Dict[str, Any]]],
+    env: Union[MediGuardEnv, MediGuardGymEnv],
+    obs: Any,
     task: str,
     agent_mode: str,
     action_radio: str,
     triage_txt: str,
 ) -> Tuple[Union[int, List[int]], str]:
+    core = _core_env(env)
+    summaries = core.get_feature_summary()
+
     if agent_mode == "Manual":
         raw = triage_txt if task == "triage" else (action_radio or "1")
         try:
@@ -178,16 +273,35 @@ def _choose_action(
         except Exception:
             return ([0, 0, 0, 0] if task == "triage" else 1), "USER"
 
-    summaries = env.get_feature_summary()
+    if agent_mode == "RL Agent":
+        try:
+            rl_agent, ckpt_path = _get_rl_agent(task)
+            act, probs = rl_agent.act(obs, deterministic=True)
+            if task == "triage":
+                tag = f"RL({Path(ckpt_path).parent.name})"
+            else:
+                tag = f"RL p={probs[act]:.2f}"
+            return act, tag
+        except Exception as exc:
+            fallback = triage_baseline(_last_dict_obs, summaries) if task == "triage" else baseline_agent(_last_dict_obs, summaries)
+            return fallback, f"RL-ERR({type(exc).__name__})"
+
+    if agent_mode == "Groq LLM" and _has_groq_key():
+        try:
+            llm = _get_llm_agent(task)
+            act, reason = llm.act(task, summaries, _recent_actions)
+            return act, f"LLM: {reason}"
+        except Exception as exc:
+            fallback = triage_baseline(_last_dict_obs, summaries) if task == "triage" else baseline_agent(_last_dict_obs, summaries)
+            return fallback, f"LLM-ERR({type(exc).__name__})"
+
     if task == "triage":
-        assert isinstance(obs, list)
-        return triage_baseline(obs, summaries if isinstance(summaries, list) else None), "RULE"
-    assert isinstance(obs, dict)
-    return baseline_agent(obs, summaries if isinstance(summaries, dict) else None), "RULE"
+        return triage_baseline(_last_dict_obs, summaries if isinstance(summaries, list) else None), "RULE"
+    return baseline_agent(_last_dict_obs, summaries if isinstance(summaries, dict) else None), "RULE"
 
 
 def demo_step(action_radio: str, triage_txt: str, agent_mode: str):
-    global _step_count, _total_reward, _last_obs
+    global _step_count, _total_reward, _last_obs, _last_dict_obs
 
     with _state_lock:
         if _env is None or _last_obs is None:
@@ -204,25 +318,40 @@ def demo_step(action_radio: str, triage_txt: str, agent_mode: str):
                 gr.update(),
             )
         task = _current_task
-        action, tag = _choose_action(_env, _last_obs, task, agent_mode, action_radio, triage_txt)
-        obs_next, reward, done, _info = _env.step(action)
+        mode = _current_mode if _env is not None else agent_mode
+        action, tag = _choose_action(_env, _last_obs, task, mode, action_radio, triage_txt)
+        core = _core_env(_env)
+
+        if isinstance(_env, MediGuardGymEnv):
+            obs_next, reward, terminated, _truncated, _info = _env.step(action)
+            done = terminated
+            dict_obs = _summaries_to_display_obs(core.get_feature_summary(), task)
+        else:
+            obs_next, reward, done, _info = _env.step(action)
+            dict_obs = obs_next
+
         _step_count += 1
         _total_reward += reward
         _last_obs = obs_next
+        _last_dict_obs = dict_obs
+        _recent_actions.append((action, round(reward, 2)))
+        if len(_recent_actions) > 3:
+            del _recent_actions[:-3]
+
         mean_r = _total_reward / _step_count
-        metrics = _env.get_task_metrics() if done else None
+        metrics = core.get_task_metrics() if done else None
 
     if isinstance(action, list):
         act_str = " ".join(f"P{i}:{ACTION_EMOJI[a]}{ACTION_LABELS[a]}" for i, a in enumerate(action))
     else:
         act_str = f"{ACTION_EMOJI[action]} {ACTION_LABELS[action]}"
 
-    _episode_log.append(f"[{_step_count:02d}] {tag}  {act_str}  R={reward:.3f}")
+    _episode_log.append(f"[{_step_count:02d}] {tag} | {act_str} | R={reward:.3f}")
     if len(_episode_log) > 200:
         del _episode_log[:-200]
 
-    obs_display = _fmt_triage(obs_next) if isinstance(obs_next, list) else _fmt_single(obs_next)
-    manual = agent_mode == "Manual"
+    obs_display = _fmt_triage(dict_obs) if isinstance(dict_obs, list) else _fmt_single(dict_obs)
+    manual = mode == "Manual"
     is_triage = task == "triage"
 
     if done and metrics is not None:
@@ -267,6 +396,8 @@ _SCORING_MD = f"""
 
 
 def _build_gradio() -> gr.Blocks:
+    modes = _available_modes()
+    default_mode = "RL Agent" if "RL Agent" in modes else "Rule-Based"
     with gr.Blocks(title="MediGuard-AI — ICU Monitoring") as demo:
         gr.Markdown("# 🏥 MediGuard-AI\nContext-aware ICU patient monitoring — OpenEnv RL environment")
 
@@ -287,10 +418,10 @@ def _build_gradio() -> gr.Blocks:
                 task_dd = gr.Dropdown(choices=list(TASKS), value="suppression", label="Task")
                 seed_num = gr.Number(value=DEFAULT_SEED, label="Seed", precision=0)
                 agent_radio = gr.Radio(
-                    choices=["Rule-Based", "Manual"],
-                    value="Rule-Based",
+                    choices=modes,
+                    value=default_mode,
                     label="Agent Mode",
-                    info="Groq LLM & Trained RL modes land in Phases 2–4.",
+                    info="Groq LLM uses paced free-tier API calls (requires GROQ_API_KEY in .env).",
                 )
                 reset_btn = gr.Button("Reset Environment", variant="primary")
 
@@ -345,7 +476,8 @@ app = FastAPI(title="MediGuard-AI")
 
 @app.post("/reset")
 async def api_reset(request: Request):
-    global _env, _current_task, _step_count, _total_reward, _episode_log, _last_obs
+    global _env, _current_task, _current_mode, _step_count, _total_reward
+    global _episode_log, _last_obs, _last_dict_obs, _recent_actions
 
     try:
         body = await request.json()
@@ -360,20 +492,24 @@ async def api_reset(request: Request):
         return JSONResponse({"error": f"unknown task: {task}"}, status_code=400)
 
     with _state_lock:
-        _env = MediGuardEnv(task=task, seed=seed, randomize=randomize)
+        raw_env = MediGuardEnv(task=task, seed=seed, randomize=randomize)
+        obs = raw_env.reset(seed=seed)
+        _env = raw_env
         _current_task = task
+        _current_mode = "REST"
         _step_count = 0
         _total_reward = 0.0
         _episode_log = []
-        obs = _env.reset()
+        _recent_actions = []
         _last_obs = obs
+        _last_dict_obs = obs
 
     return JSONResponse({"observation": obs, "info": {"task": task, "seed": seed}})
 
 
 @app.post("/step")
 async def api_step(request: Request):
-    global _step_count, _total_reward, _last_obs
+    global _step_count, _total_reward, _last_obs, _last_dict_obs
 
     try:
         body = await request.json()
@@ -383,15 +519,17 @@ async def api_step(request: Request):
     with _state_lock:
         if _env is None:
             return JSONResponse({"error": "call /reset first"}, status_code=400)
+        core = _core_env(_env)
         task = _current_task
         try:
             action = _parse_action(body.get("action", 1), task)
         except Exception:
             action = [1, 1, 1, 1] if task == "triage" else 1
-        obs_next, reward, done, info = _env.step(action)
+        obs_next, reward, done, info = core.step(action)
         _step_count += 1
         _total_reward += reward
         _last_obs = obs_next
+        _last_dict_obs = obs_next
 
     return JSONResponse(
         {
@@ -408,13 +546,19 @@ async def api_state():
     with _state_lock:
         if _env is None:
             return JSONResponse({"error": "call /reset first"}, status_code=400)
-        return JSONResponse(_env.state())
+        return JSONResponse(_core_env(_env).state())
 
 
 @app.get("/health")
 async def api_health():
-    has_groq = bool(os.getenv("GROQ_API_KEY") or os.getenv("API_KEY"))
-    return JSONResponse({"status": "ok", "task": _current_task, "llm_key_present": has_groq})
+    return JSONResponse(
+        {
+            "status": "ok",
+            "task": _current_task,
+            "groq_key_present": _has_groq_key(),
+            "rl_checkpoints_present": bool(list(Path("models").glob("*/seed_*/best.pt"))),
+        }
+    )
 
 
 @app.get("/score")
@@ -423,7 +567,7 @@ async def api_score():
         if _env is None:
             return JSONResponse({"error": "call /reset first"}, status_code=400)
         task = _current_task
-        metrics = _env.get_task_metrics()
+        metrics = _core_env(_env).get_task_metrics()
     scores = {t: (float(metrics["score"]) if t == task else None) for t in TASKS}
     return JSONResponse({"scores": scores, "task": task, "metrics": metrics})
 

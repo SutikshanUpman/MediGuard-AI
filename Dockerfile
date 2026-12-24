@@ -7,8 +7,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY mediguard ./mediguard
 COPY agents ./agents
+COPY train ./train
 COPY server ./server
-COPY openenv.yaml README.md entrypoint.sh ./
+COPY eval.py openenv.yaml README.md entrypoint.sh ./
 RUN chmod +x entrypoint.sh
 
 EXPOSE 7860
