@@ -1,0 +1,192 @@
+{
+  "results": {
+    "suppression": {
+      "30000": {
+        "baseline": {
+          "agent": "baseline",
+          "task": "suppression",
+          "seed": 30000,
+          "randomize": true,
+          "steps": 60,
+          "mean_reward": 0.58,
+          "score": 0.6525885558583107,
+          "metrics": {
+            "score": 0.6525885558583107,
+            "f1": 0.6525885558583107,
+            "sensitivity": 0.5,
+            "specificity": 0.9392156862745098,
+            "tp": 4.5,
+            "fn": 4.5,
+            "tn": 47.900000000000006,
+            "fp": 3.0999999999999996
+          },
+          "elapsed_s": 0.024
+        },
+        "ppo": {
+          "agent": "ppo",
+          "checkpoint": "models\\suppression\\seed_2\\best.pt",
+          "task": "suppression",
+          "seed": 30000,
+          "randomize": true,
+          "steps": 60,
+          "mean_reward": 0.6083333333333333,
+          "score": 0.8674101610904585,
+          "metrics": {
+            "score": 0.8674101610904585,
+            "f1": 0.8674101610904585,
+            "sensitivity": 0.7777777777777778,
+            "specificity": 0.9803921568627451,
+            "tp": 7.0,
+            "fn": 2.0,
+            "tn": 50.0,
+            "fp": 1.0
+          },
+          "elapsed_s": 0.058
+        },
+        "llm": {
+          "agent": "llm",
+          "task": "suppression",
+          "seed": 30000,
+          "randomize": true,
+          "steps": 60,
+          "mean_reward": 0.5385416666666667,
+          "score": 0.0,
+          "metrics": {
+            "score": 0.0,
+            "f1": 0.0,
+            "sensitivity": 0.0,
+            "specificity": 1.0,
+            "tp": 0.0,
+            "fn": 9.0,
+            "tn": 51.0,
+            "fp": 0.0
+          },
+          "fallback_steps": 0,
+          "llm_stats": {
+            "provider": "groq",
+            "model": "qwen/qwen3.8-27b",
+            "calls": 60,
+            "prompt_tokens": 18043,
+            "completion_tokens": 1366,
+            "total_tokens": 19409,
+            "avg_latency_ms": 295.4,
+            "parse_errors": 0,
+            "rate_limit_retries": 0,
+            "api_errors": 0
+          },
+          "elapsed_s": 401.69
+        }
+      }
+    },
+    "deterioration": {
+      "30000": {
+        "baseline": {
+          "agent": "baseline",
+          "task": "deterioration",
+          "seed": 30000,
+          "randomize": true,
+          "steps": 60,
+          "mean_reward": 0.6316145833333333,
+          "score": 0.5066666666666667,
+          "metrics": {
+            "score": 0.5066666666666667,
+            "borderline_detect": 0.8666666666666667,
+            "emergency_escalate": 0.2666666666666667,
+            "delay_borderline": 2.0,
+            "delay_emergency": 11.0,
+            "false_alarm_rate": 0.0,
+            "false_alarm_penalty": 0.0,
+            "episodes": 1
+          },
+          "elapsed_s": 0.022
+        },
+        "ppo": {
+          "agent": "ppo",
+          "checkpoint": "models\\deterioration\\seed_0\\best.pt",
+          "task": "deterioration",
+          "seed": 30000,
+          "randomize": true,
+          "steps": 60,
+          "mean_reward": 0.6755208333333333,
+          "score": 1.0,
+          "metrics": {
+            "score": 1.0,
+            "borderline_detect": 1.0,
+            "emergency_escalate": 1.0,
+            "delay_borderline": 0.0,
+            "delay_emergency": 0.0,
+            "false_alarm_rate": 0.0,
+            "false_alarm_penalty": 0.0,
+            "episodes": 1
+          },
+          "elapsed_s": 0.056
+        }
+      }
+    },
+    "triage": {
+      "30000": {
+        "baseline": {
+          "agent": "baseline",
+          "task": "triage",
+          "seed": 30000,
+          "randomize": true,
+          "steps": 60,
+          "mean_reward": 0.5983398437499999,
+          "score": 0.7125151716372735,
+          "metrics": {
+            "score": 0.7125151716372735,
+            "ndcg": 1.0,
+            "f1": 0.6071428571428571,
+            "responsiveness": 0.26971871532922487,
+            "concentration_penalty": 0.0,
+            "hesitation_penalty": 0.02357142857142857,
+            "true_urgency": [
+              0.4041666666666667,
+              0.1,
+              0.0,
+              0.0
+            ],
+            "predicted_urgency": [
+              0.35833333333333334,
+              0.225,
+              0.10833333333333334,
+              0.0
+            ]
+          },
+          "elapsed_s": 0.088
+        },
+        "ppo": {
+          "agent": "ppo",
+          "checkpoint": "models\\triage\\seed_0\\best.pt",
+          "task": "triage",
+          "seed": 30000,
+          "randomize": true,
+          "steps": 60,
+          "mean_reward": 0.6139322916666666,
+          "score": 0.9096585303791409,
+          "metrics": {
+            "score": 0.9096585303791409,
+            "ndcg": 1.0,
+            "f1": 0.8666666666666666,
+            "responsiveness": 0.7482926518957047,
+            "concentration_penalty": 0.0,
+            "hesitation_penalty": 0.0,
+            "true_urgency": [
+              0.4041666666666667,
+              0.1,
+              0.0,
+              0.0
+            ],
+            "predicted_urgency": [
+              0.45,
+              0.1,
+              0.0,
+              0.0
+            ]
+          },
+          "elapsed_s": 0.163
+        }
+      }
+    }
+  }
+}
