@@ -6,9 +6,7 @@ import argparse
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-
-import numpy as np
+from typing import Any, Dict, List, Optional
 
 from agents.baseline import baseline_agent, triage_baseline
 from agents.llm_agent import LLMAgent
@@ -17,6 +15,13 @@ from mediguard.env import MediGuardEnv
 
 
 def _load_best_rl_agent(task: str, models_dir: Path = Path("models")):
+    """
+    Load the best clean PPO checkpoint for ``task``.
+
+    For ``deterioration``, ranks seeds using the promoted ``last.pt`` reward
+    records in ``deterioration_last_eval.json`` (avoiding early VERIFY-spam
+    checkpoints); for other tasks, uses ``best_val_reward`` from ``reports/ppo``.
+    """
     from agents.rl_agent import RLPolicyAgent
 
     reports_dir = Path("reports") / "ppo"
@@ -135,7 +140,7 @@ def _run_llm_episode(
     n = min(steps, EPISODE_LENGTH)
     total_r = 0.0
     fallback_steps = 0
-    recent_actions: List[Tuple[Any, float]] = []
+    recent_actions: List[Any] = []
     t0 = time.perf_counter()
 
     print(
@@ -144,34 +149,37 @@ def _run_llm_episode(
         flush=True,
     )
 
-    for step_idx in range(1, n + 1):
-        summary = env.get_feature_summary()
-        reasoning = ""
-        try:
-            action, reasoning = llm.act(task, summary, recent_actions)
-        except Exception as exc:
-            if no_fallback:
-                raise RuntimeError(
-                    f"LLM failed at {task} seed={seed} step={step_idx}/{n} (--no-fallback): {exc}"
-                ) from exc
-            fallback_steps += 1
-            action = triage_baseline(obs, summary) if task == "triage" else baseline_agent(obs, summary)
-            reasoning = f"fallback:{type(exc).__name__}"
+    try:
+        for step_idx in range(1, n + 1):
+            summary = env.get_feature_summary()
+            reasoning = ""
+            try:
+                action, reasoning = llm.act(task, summary, recent_actions)
+            except Exception as exc:
+                if no_fallback:
+                    raise RuntimeError(
+                        f"LLM failed at {task} seed={seed} step={step_idx}/{n} (--no-fallback): {exc}"
+                    ) from exc
+                fallback_steps += 1
+                action = triage_baseline(obs, summary) if task == "triage" else baseline_agent(obs, summary)
+                reasoning = f"fallback:{type(exc).__name__}"
 
-        obs, r, done, _ = env.step(action)
-        total_r += r
-        recent_actions.append((action, round(r, 2)))
-        if len(recent_actions) > 3:
-            recent_actions = recent_actions[-3:]
+            obs, r, done, _ = env.step(action)
+            total_r += r
+            recent_actions.append(action)
+            if len(recent_actions) > 3:
+                recent_actions = recent_actions[-3:]
 
-        print(
-            f"[STEP] step={step_idx:02d}/{n} action={action} r={r:.3f} "
-            f"lat={llm.latencies_ms[-1] if llm.latencies_ms else 0:.0f}ms "
-            f"tok={llm.total_tokens} err={fallback_steps} reason=\"{reasoning}\"",
-            flush=True,
-        )
-        if done:
-            break
+            print(
+                f"[STEP] step={step_idx:02d}/{n} action={action} r={r:.3f} "
+                f"lat={llm.latencies_ms[-1] if llm.latencies_ms else 0:.0f}ms "
+                f"tok={llm.total_tokens} err={fallback_steps} reason=\"{reasoning}\"",
+                flush=True,
+            )
+            if done:
+                break
+    finally:
+        llm.close()
 
     metrics = env.get_task_metrics()
     stats = llm.get_stats()

@@ -23,7 +23,7 @@ from mediguard.config import (
     TRAIN_SEED_RANGE,
     VAL_SEEDS,
 )
-from mediguard.gym_wrapper import FRAME_STACK, PATIENT_OBS_DIM, MediGuardGymEnv
+from mediguard.gym_wrapper import FRAME_STACK, MediGuardGymEnv
 
 
 def _set_seed(seed: int) -> None:
@@ -40,7 +40,6 @@ class _SyncVecEnv:
     def __init__(self, task: str, num_envs: int, base_seed: int, frame_stack: int) -> None:
         self.task = task
         self.num_envs = num_envs
-        self.is_triage = task == "triage"
         self.seed_lo, self.seed_hi = TRAIN_SEED_RANGE
         self._rng = np.random.default_rng(base_seed)
         self.envs = [

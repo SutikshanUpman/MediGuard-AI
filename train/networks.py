@@ -111,8 +111,9 @@ class DeepSetsTriageActorCritic(nn.Module):
 
     def _leave_one_out_pool(self, h: torch.Tensor) -> torch.Tensor:
         """
-        Compute symmetric leave-one-out [mean, max] pooling across patients.
-        h: [B, N, H] -> returns [B, N, 2H].
+        Pool embeddings of the *other* patients (j != i) symmetrically via
+        [mean, max] so each patient compares itself against peers without
+        depending on patient slot order. Shape: [B, N, H] -> [B, N, 2H].
         """
         bsz, n_patients, h_dim = h.shape
         if n_patients == 1:

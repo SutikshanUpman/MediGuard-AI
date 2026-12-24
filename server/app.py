@@ -7,7 +7,6 @@ Supports Rule-Based, RL Agent (clean PyTorch PPO checkpoints), Groq LLM
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 from pathlib import Path
@@ -50,7 +49,7 @@ _current_mode: str = "Rule-Based"
 _step_count: int = 0
 _total_reward: float = 0.0
 _episode_log: List[str] = []
-_recent_actions: List[Tuple[Any, float]] = []
+_recent_actions: List[Any] = []
 _last_obs: Optional[Any] = None
 _last_dict_obs: Optional[Any] = None
 _rl_cache: Dict[str, Any] = {}
@@ -203,10 +202,6 @@ def demo_reset(task: str, seed: float, agent_mode: str):
             _env = gym_env
             _last_obs = vec_obs
             core = _core_env(gym_env)
-            _last_dict_obs = [
-                tr._last_summary for tr in core._trackers  # noqa: SLF001
-            ]
-            # Build clean dict obs view from core tracker snapshots.
             _last_dict_obs = _summaries_to_display_obs(core.get_feature_summary(), task)
         else:
             raw_env = MediGuardEnv(task=task, seed=int(seed), randomize=randomize)
@@ -318,7 +313,7 @@ def demo_step(action_radio: str, triage_txt: str, agent_mode: str):
                 gr.update(),
             )
         task = _current_task
-        mode = _current_mode if _env is not None else agent_mode
+        mode = _current_mode
         action, tag = _choose_action(_env, _last_obs, task, mode, action_radio, triage_txt)
         core = _core_env(_env)
 
@@ -334,7 +329,7 @@ def demo_step(action_radio: str, triage_txt: str, agent_mode: str):
         _total_reward += reward
         _last_obs = obs_next
         _last_dict_obs = dict_obs
-        _recent_actions.append((action, round(reward, 2)))
+        _recent_actions.append(action)
         if len(_recent_actions) > 3:
             del _recent_actions[:-3]
 

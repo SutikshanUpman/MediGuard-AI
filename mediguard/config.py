@@ -70,7 +70,6 @@ DEFAULT_SEED: int = 42
 TRAIN_SEED_RANGE: Tuple[int, int] = (0, 10000)
 VAL_SEEDS: List[int] = list(range(20000, 20020))
 TEST_SEEDS: List[int] = list(range(30000, 30050))
-LLM_EVAL_SEEDS: List[int] = [30000, 30001, 30002]
 
 # Task 2 (Deterioration) grading constants
 DET_MIN_EPISODE_LEN: int = 5
@@ -93,28 +92,6 @@ TRIAGE_HESIT_THRESHOLD: float = 0.20
 TRIAGE_HESIT_SLOPE: float = 0.15
 TRIAGE_HESIT_CAP: float = 0.12
 TRIAGE_MAX_LAG: int = 10
-
-# OpenAI-compatible LLM provider presets (Groq is default)
-PROVIDER_PRESETS: Dict[str, Dict[str, object]] = {
-    "groq": {
-        "base_url": "https://api.groq.com/openai/v1",
-        "key_envs": ("GROQ_API_KEY", "API_KEY", "OPENAI_API_KEY"),
-    },
-    "openrouter": {
-        "base_url": "https://openrouter.ai/api/v1",
-        "key_envs": ("OPENROUTER_API_KEY", "API_KEY", "OPENAI_API_KEY"),
-    },
-    "hf": {
-        "base_url": "https://router.huggingface.co/v1",
-        "key_envs": ("HF_TOKEN", "API_KEY", "OPENAI_API_KEY"),
-    },
-    "openai": {
-        "base_url": "https://api.openai.com/v1",
-        "key_envs": ("OPENAI_API_KEY", "API_KEY"),
-    },
-}
-
-DEFAULT_PROVIDER: str = "groq"
 
 
 def denormalize_vital(key: str, value: float) -> float:

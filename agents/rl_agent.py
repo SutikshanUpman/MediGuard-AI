@@ -49,15 +49,16 @@ class RLPolicyAgent:
         logits, _ = self.model(t)
         probs = torch.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
         if self.task == "triage":
-            act = logits.argmax(dim=-1).squeeze(0).cpu().tolist() if deterministic else (
-                torch.distributions.Categorical(logits=logits).sample().squeeze(0).cpu().tolist()
-            )
-            return [int(a) for a in act], probs
-        action_t = (
-            logits.argmax(dim=-1).squeeze(0)
-            if deterministic
-            else torch.distributions.Categorical(logits=logits).sample().squeeze(0)
-        )
+            if deterministic:
+                act_t = logits.argmax(dim=-1)
+            else:
+                act_t = torch.distributions.Categorical(logits=logits).sample()
+            return [int(a) for a in act_t.squeeze(0).cpu().tolist()], probs
+
+        if deterministic:
+            action_t = logits.argmax(dim=-1).squeeze(0)
+        else:
+            action_t = torch.distributions.Categorical(logits=logits).sample().squeeze(0)
         return int(action_t.item()), probs
 
 
