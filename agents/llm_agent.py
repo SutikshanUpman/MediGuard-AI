@@ -21,7 +21,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from dotenv import load_dotenv
 
-from mediguard.config import ACTIVITY_NAMES, TREND_KEYS, VITAL_KEYS
+from mediguard.config import (
+    ACTION_LABELS,
+    ACTIVITY_NAMES,
+    NORM_RANGES,
+    TREND_KEYS,
+    VITAL_KEYS,
+    denormalize_vital,
+)
 
 load_dotenv()
 
@@ -46,8 +53,8 @@ PROVIDER_CONFIG: Dict[str, Dict[str, Any]] = {
 _SYSTEM_PROMPTS: Dict[str, str] = {
     "suppression": (
         "ICU monitor (hypertensive patient: high baseline BP is normal). "
-        "Decide action strictly from causal vitals, signed deltas vs personal rolling median, "
-        "recent slopes, and activity. "
+        "Decide action strictly from causal vitals in clinical units "
+        "(value, delta vs personal rolling median, slope/step) and activity. "
         "Rules: eating/walking causes benign spikes -> 0(IGNORE). "
         "Single-vital 1-2 step probe glitches with other vitals flat -> 0(IGNORE). "
         "Sustained coherent multi-vital shift while resting -> 2(ALERT). "
@@ -55,8 +62,8 @@ _SYSTEM_PROMPTS: Dict[str, str] = {
         'Reply ONLY JSON: {"action":0|1|2,"reasoning":"<12 words"}'
     ),
     "deterioration": (
-        "ICU sepsis monitor. Decide action from causal vitals, signed deltas vs rolling median, "
-        "recent slopes, and activity. "
+        "ICU sepsis monitor. Decide action from causal vitals in clinical units "
+        "(value, delta vs rolling median, slope/step) and activity. "
         "Rules: stable/normal noise -> 0(IGNORE). "
         "Early ambiguous drift (rising temp/HR/RR, falling SpO2/BP) -> 1(VERIFY). "
         "Confirmed sustained multi-vital deterioration -> 2(ALERT). "
@@ -64,7 +71,7 @@ _SYSTEM_PROMPTS: Dict[str, str] = {
     ),
     "triage": (
         "ICU triage for 4 concurrent patients. Rank patients against each other using causal "
-        "vitals, signed deltas vs each patient's rolling median, slopes, and activity. "
+        "vitals in clinical units (value, delta vs personal rolling median, slope/step) and activity. "
         "Ignore benign activity spikes or single-vital glitches (e.g. hypertensive/post-op distractions). "
         "0(IGNORE)=stable, 1(VERIFY)=early borderline drift, 2(ALERT)=confirmed emergency. "
         'Reply ONLY JSON: {"actions":[a0,a1,a2,a3],"reasoning":"<15 words"}'
@@ -88,26 +95,54 @@ def _extract_json(text: str) -> Dict[str, Any]:
         return json.loads(match.group(0))
 
 
+_DISPLAY_META: List[Tuple[str, str, str, int]] = [
+    ("heart_rate", "HR", "bpm", 0),
+    ("systolic_bp", "SysBP", "mmHg", 0),
+    ("diastolic_bp", "DiaBP", "mmHg", 0),
+    ("spo2", "SpO2", "%", 1),
+    ("respiratory_rate", "RR", "/min", 0),
+    ("temperature", "Temp", "C", 1),
+]
+
+
+def _fmt_action_label(action: Any) -> str:
+    if isinstance(action, (list, tuple)):
+        return "[" + ",".join(ACTION_LABELS.get(int(a), str(a)) for a in action) + "]"
+    return ACTION_LABELS.get(int(action), str(action))
+
+
 def format_causal_patient(summary: Dict[str, Any], label: Optional[str] = None) -> str:
-    """Compact single-patient string built strictly from ``mediguard/features.py``."""
+    """
+    Compact clinical-units string built strictly from ``mediguard/features.py``.
+    Converts normalized vitals, causal signed deltas, and OLS slopes back into
+    physical units via ``NORM_RANGES`` (no reward, no clock, no label leakage).
+    """
     vitals = summary["vitals"]
     deltas = summary["signed_deltas"]
     slopes = summary["trend_slopes"]
     act = ACTIVITY_NAMES.get(int(summary["activity"]), "unknown")
-    b_delta = float(summary["baseline_delta"])
 
-    v_str = " ".join(f"{k[:3]}={float(vitals[i]):.2f}" for i, k in enumerate(VITAL_KEYS))
-    d_str = " ".join(f"{k[:3]}={float(deltas[i]):+.2f}" for i, k in enumerate(VITAL_KEYS))
-    s_str = " ".join(f"{k[:3]}={float(slopes.get(k, 0.0)):+.3f}" for k in TREND_KEYS)
+    parts: List[str] = []
+    for key, short, unit, prec in _DISPLAY_META:
+        idx = VITAL_KEYS.index(key)
+        lo, hi = NORM_RANGES[key]
+        span = hi - lo
+        val = denormalize_vital(key, float(vitals[idx]))
+        dlt = float(deltas[idx]) * span
+        if key in TREND_KEYS:
+            slp = float(slopes.get(key, 0.0)) * span
+            parts.append(f"{short}={val:.{prec}f} ({dlt:+.{prec}f}, {slp:+.1f}/step){unit}")
+        else:
+            parts.append(f"{short}={val:.{prec}f} ({dlt:+.{prec}f}){unit}")
 
     prefix = f"{label}: " if label else ""
-    return f"{prefix}act={act} bdelta={b_delta:.2f} | v[{v_str}] | dv[{d_str}] | slope[{s_str}]"
+    return f"{prefix}act={act} | " + " | ".join(parts)
 
 
 def build_user_prompt(
     task: str,
     feature_summary: Any,
-    recent_actions: Optional[List[Tuple[Any, float]]] = None,
+    recent_actions: Optional[List[Any]] = None,
 ) -> str:
     if task == "triage":
         lines = [format_causal_patient(s, label=f"P{i}") for i, s in enumerate(feature_summary)]
@@ -115,8 +150,12 @@ def build_user_prompt(
         lines = [format_causal_patient(feature_summary)]
 
     if recent_actions:
-        hist = ", ".join(f"a={a}/r={r:.2f}" for a, r in recent_actions[-3:])
-        lines.append(f"recent: {hist}")
+        # Action history only — deliberately drop reward values to prevent leakage.
+        labels = []
+        for entry in recent_actions[-3:]:
+            act = entry[0] if isinstance(entry, tuple) else entry
+            labels.append(_fmt_action_label(act))
+        lines.append("recent_actions: " + ", ".join(labels))
     return "\n".join(lines)
 
 

@@ -68,14 +68,27 @@ def test_llm_agent_groq_payload_and_retry_429(monkeypatch):
     assert req["response_format"] == {"type": "json_object"}
 
 
-def test_llm_prompt_excludes_clock_features():
+def test_llm_prompt_clinical_units_and_no_leakage():
     env = MediGuardEnv("deterioration", seed=42)
     env.reset()
-    prompt = build_user_prompt("deterioration", env.get_feature_summary())
+    prompt = build_user_prompt(
+        "deterioration",
+        env.get_feature_summary(),
+        recent_actions=[(0, 0.62), (1, 0.19), (2, 0.81)],
+    )
     assert "hours" not in prompt.lower()
     assert "step=" not in prompt.lower()
-    assert "bdelta=" in prompt
-    assert "slope[" in prompt
+    assert " r=" not in prompt.lower()
+    assert "/r=" not in prompt.lower()
+    assert "0.19" not in prompt
+    assert "0.62" not in prompt
+    assert "bpm" in prompt
+    assert "mmHg" in prompt
+    assert "%" in prompt
+    assert "/min" in prompt
+    assert "C" in prompt
+    assert "/step" in prompt
+    assert "recent_actions: IGNORE, VERIFY, ALERT" in prompt
 
 
 def test_llm_no_fallback_raises_on_bad_json():
