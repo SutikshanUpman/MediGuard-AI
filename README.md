@@ -4,6 +4,24 @@
 
 > Originally built for the Meta PyTorch × Scaler OpenEnv Hackathon 2026 (archived on branch `hackathon`), then refactored for strict causal integrity, 3-action reward-grader alignment, multi-seed domain randomization, and local RTX 4060 RL training — **by Sutikshan Upman**.
 
+- **Live console:** [https://mediguard-ai-pe46.onrender.com](https://mediguard-ai-pe46.onrender.com) *(Render free tier; allow ~50s for cold start after inactivity)*
+- **Hosted PPO weights:** [https://huggingface.co/SutikshanUpman/mediguard-ppo-weights](https://huggingface.co/SutikshanUpman/mediguard-ppo-weights) *(`suppression/seed_2/best.pt`, `deterioration/seed_0/best.pt`, `triage/seed_0/best.pt`)*
+
+---
+
+## Live Console
+
+The web console is served directly by FastAPI from static HTML, CSS, and vanilla JavaScript (`server/static/*`, no build step and no Gradio runtime overhead). It streams real-time clinical units with dashed 15-step causal rolling-median baselines, normal physiological reference bands, an alarm priority strip, a synchronized hover/click-lock time cursor, flat PPO action probability bars, and a 4-bed triage ward matrix. Opening the page auto-loads `deterioration` (`RL Agent (PPO)`, `seed=30000`, `randomize=True`) and starts streaming immediately.
+
+### Deterioration (`seed=30000`, `score=1.0000`, cursor locked at step 36)
+![MediGuard-AI Deterioration Telemetry Console](reports/plots/console_deterioration.png)
+
+### Triage — 4-Bed ICU Ward (`seed=30000`, `score=0.9097`, DeepSets)
+![MediGuard-AI 4-Bed Triage Console](reports/plots/console_triage.png)
+
+### Suppression (`seed=30000`, `score=0.8674`, single-vital SpO2 artifact ignored)
+![MediGuard-AI Alarm Suppression Console](reports/plots/console_suppression.png)
+
 ---
 
 ## 50-Seed Held-Out Test Benchmark (`seeds 30000–30049`, `randomize=True`)
@@ -63,7 +81,7 @@ flowchart LR
     Feat --> Base["Rule-Based Baseline<br/>(agents/baseline.py)"]
     Feat --> LLM["LLM Harness<br/>(httpx, clinical units, paced)"]
     Gym --> PPO["PyTorch PPO (RTX 4060)<br/>MLP (T1/T2) · DeepSets (T3)"]
-    Env --> Server["server/app.py<br/>FastAPI OpenEnv REST + Gradio UI"]
+    Env --> Server["server/app.py<br/>FastAPI OpenEnv REST + Static Console"]
     Base --> Server
     PPO --> Server
     LLM --> Server
@@ -120,7 +138,7 @@ conda activate ai-gpu
 Copy-Item .env_example .env
 # Edit .env and set GROQ_API_KEY=...
 
-# 3. Run full test suite (38 tests: causality, oracle alignment, DeepSets equivariance, LLM mocks, REST/UI)
+# 3. Run full test suite (43 tests: causality, oracle alignment, DeepSets equivariance, LLM mocks, REST/UI)
 pytest tests/ -q
 
 # 4. Evaluate Baseline and trained PPO on held-out seed 30000
@@ -134,7 +152,7 @@ python -m train.train_ppo --tasks suppression,deterioration,triage --seeds 0,1,2
 python -m train.plot_results --collect
 python -m train.plot_results --plot
 
-# 7. Launch FastAPI OpenEnv REST API + Gradio UI (Rule-Based / RL Agent / Groq LLM / Manual)
+# 7. Launch FastAPI OpenEnv REST API + static clinical telemetry console (RL / Rule-Based / Groq LLM / Manual)
 uvicorn server.app:app --host 127.0.0.1 --port 7860
 ```
 
@@ -147,8 +165,8 @@ MediGuard/
 ├── mediguard/          # config, simulator, features, reward, graders, env, gym_wrapper
 ├── agents/             # baseline, llm_agent (pure-Python httpx), rl_agent
 ├── train/              # networks (MLP + DeepSets), train_ppo, plot_results
-├── server/             # Single deduplicated FastAPI (OpenEnv REST) + Gradio UI
-├── tests/              # test_env.py, test_rl.py, test_llm_eval.py (38 tests)
+├── server/             # FastAPI (OpenEnv REST + /api/ui/*) + static HTML/CSS/JS console
+├── tests/              # test_env.py, test_rl.py, test_llm_eval.py, test_ui_api.py (43 tests)
 ├── reports/            # plots/*.png, ppo/*.json, llm_eval.json
 ├── models/             # Gitignored local .pt checkpoints (never committed)
 ├── eval.py             # Unified resumable evaluator CLI
@@ -158,7 +176,7 @@ MediGuard/
 ```
 
 ### Windows 11 Environment Notes
-- `gradio` is pinned to **`6.11.0`** because `gradio>=6.34` pulls in `meteorjson`, which is blocked by Windows Application Control.
+- `gradio` remains pinned to **`6.11.0`** in `requirements.txt` for compatibility (`gradio>=6.34` pulls in `meteorjson`, blocked by Windows Application Control); the runtime console itself uses zero Gradio imports.
 - `agents/llm_agent.py` uses pure-Python `httpx` instead of the `openai` SDK to avoid the blocked `jiter` Rust DLL.
 - `openenv.exe validate` is blocked locally by `cryptography`'s `_rust` DLL; `openenv.yaml` is validated directly in Python (`yaml.safe_load`). Local Docker builds remain conditional on WSL/Docker Desktop engine readiness.
 - Original team hackathon submission is preserved on branch `hackathon` (`239e7bf`).
