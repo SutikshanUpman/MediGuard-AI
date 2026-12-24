@@ -60,9 +60,9 @@ TASK_PATIENT_MAP: Dict[str, str] = {
 
 DEFAULT_TRIAGE_PATIENTS: List[str] = [
     "healthy",
+    "hypertensive",
     "post_op",
     "deteriorating",
-    "healthy",
 ]
 
 # Reproducible seed splits

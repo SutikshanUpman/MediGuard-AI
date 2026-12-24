@@ -46,6 +46,9 @@ class PatientSimulator:
         self.deterioration_ramp_steps: int = 30
         self.deterioration_severity: float = 0.0
         self.crisis_window: Optional[Tuple[int, int]] = None
+        self._artifact_steps_left: int = 0
+        self._artifact_kind: Optional[str] = None
+        self._artifact_offset: float = 0.0
 
         self._initialize_baselines(baseline_hr, baseline_sys_bp, baseline_dia_bp)
         self._initialize_events()
@@ -72,6 +75,20 @@ class PatientSimulator:
         }
         hr, sbp, dbp, spo2, rr, temp = defaults[self.patient_type]
 
+        if self.patient_type == "hypertensive":
+            # Wider randomized baseline variation so RL cannot rely on fixed thresholds.
+            self.baseline_hr = baseline_hr if baseline_hr is not None else self._jitter(hr, 14.0)
+            self.baseline_sys_bp = (
+                baseline_sys_bp if baseline_sys_bp is not None else self._jitter(sbp, 18.0)
+            )
+            self.baseline_dia_bp = (
+                baseline_dia_bp if baseline_dia_bp is not None else self._jitter(dbp, 10.0)
+            )
+            self.baseline_spo2 = float(np.clip(self._jitter(spo2, 1.5), 93.5, 99.5))
+            self.baseline_rr = self._jitter(rr, 3.0)
+            self.baseline_temp = self._jitter(temp, 0.4)
+            return
+
         self.baseline_hr = baseline_hr if baseline_hr is not None else self._jitter(hr, 8.0)
         self.baseline_sys_bp = (
             baseline_sys_bp if baseline_sys_bp is not None else self._jitter(sbp, 10.0)
@@ -88,6 +105,9 @@ class PatientSimulator:
         self.deterioration_ramp_steps = 30
         self.deterioration_severity = 0.0
         self.crisis_window = None
+        self._artifact_steps_left = 0
+        self._artifact_kind = None
+        self._artifact_offset = 0.0
 
         if self.patient_type == "deteriorating":
             if self.randomize:
@@ -118,6 +138,29 @@ class PatientSimulator:
 
     def _apply_activity_effects(self, vitals: Dict[str, float], activity: int) -> Dict[str, float]:
         modified = vitals.copy()
+        if self.patient_type == "hypertensive":
+            # Stronger benign exertion excursions so context-blind rules trigger false alarms.
+            if activity == 1:  # eating
+                modified["heart_rate"] += float(self.rng.uniform(14.0, 24.0))
+                modified["systolic_bp"] += float(self.rng.uniform(10.0, 18.0))
+                modified["respiratory_rate"] += float(self.rng.uniform(2.0, 5.0))
+                modified["spo2"] -= float(self.rng.uniform(1.0, 2.2))
+            elif activity == 2:  # walking
+                modified["heart_rate"] += float(self.rng.uniform(28.0, 50.0))
+                modified["systolic_bp"] += float(self.rng.uniform(18.0, 32.0))
+                modified["respiratory_rate"] += float(self.rng.uniform(6.0, 11.0))
+                modified["spo2"] -= float(self.rng.uniform(2.0, 4.0))
+            elif activity == 3:  # distressed
+                modified["heart_rate"] += float(self.rng.uniform(18.0, 32.0))
+                modified["systolic_bp"] += float(self.rng.uniform(16.0, 28.0))
+                modified["diastolic_bp"] += float(self.rng.uniform(10.0, 16.0))
+                modified["respiratory_rate"] += float(self.rng.uniform(5.0, 10.0))
+            elif activity == 4:  # falling
+                modified["heart_rate"] += float(self.rng.uniform(30.0, 48.0))
+                modified["systolic_bp"] += float(self.rng.uniform(20.0, 34.0))
+                modified["respiratory_rate"] += float(self.rng.uniform(8.0, 12.0))
+            return modified
+
         if activity == 1:  # eating
             modified["heart_rate"] += float(self.rng.uniform(10.0, 15.0))
             modified["systolic_bp"] += float(self.rng.uniform(5.0, 10.0))
@@ -159,16 +202,19 @@ class PatientSimulator:
             if self.crisis_window is not None:
                 start, end = self.crisis_window
                 if start <= self.timestep <= end:
-                    # Acute hypertensive crisis: unmistakable physiological spike
-                    # classified cleanly as EMERGENCY (severity=0.65, resting).
+                    # Softened coherent multi-vital hypertensive crisis (resting, severity=0.60
+                    # -> EMERGENCY). No single vital alone screams emergency; all 6 shift together.
+                    self._artifact_steps_left = 0
+                    self._artifact_kind = None
                     self.current_activity = 0
-                    self.deterioration_severity = 0.65
-                    modified["heart_rate"] += float(68.0 + self.rng.normal(0.0, 3.0))
-                    modified["spo2"] -= float(15.0 + self.rng.normal(0.0, 1.0))
-                    modified["systolic_bp"] += float(40.0 + self.rng.normal(0.0, 4.0))
-                    modified["diastolic_bp"] += float(20.0 + self.rng.normal(0.0, 3.0))
-                    modified["respiratory_rate"] += float(10.0 + self.rng.normal(0.0, 1.0))
-                    smoothing = 0.7
+                    self.deterioration_severity = 0.60
+                    modified["heart_rate"] += float(26.0 + self.rng.normal(0.0, 2.5))
+                    modified["spo2"] -= float(5.0 + self.rng.normal(0.0, 0.7))
+                    modified["systolic_bp"] += float(18.0 + self.rng.normal(0.0, 3.0))
+                    modified["diastolic_bp"] += float(10.0 + self.rng.normal(0.0, 2.0))
+                    modified["respiratory_rate"] += float(5.5 + self.rng.normal(0.0, 1.0))
+                    modified["temperature"] += float(0.6 + self.rng.normal(0.0, 0.1))
+                    smoothing = 0.45
                     return modified, smoothing
             self.deterioration_severity = 0.0
             return modified, smoothing
@@ -215,6 +261,55 @@ class PatientSimulator:
     def get_vitals(self) -> Dict[str, float]:
         return self.current_vitals.copy()
 
+    def _maybe_apply_sensor_artifact(self, vitals: Dict[str, float]) -> Dict[str, float]:
+        """
+        Inject occasional 1-2 step single-vital self-correcting excursions:
+          - hypertensive (outside active crisis): probe/sensor artifact (~0.21 chance)
+          - post_op (always STABLE): benign pain/movement excursion (~0.16 chance)
+
+        Strictly 1 vital per excursion, applied only to the displayed reading
+        (never to ``last_vitals``) and bounded inside STABLE physiological limits
+        so ground-truth condition never flips.
+        """
+        if self.patient_type == "hypertensive":
+            if self.deterioration_severity > 0.0:
+                return vitals
+            prob = 0.21
+            kinds = ["spo2", "heart_rate", "systolic_bp"]
+        elif self.patient_type == "post_op":
+            prob = 0.16
+            kinds = ["heart_rate", "respiratory_rate", "spo2"]
+        else:
+            return vitals
+
+        if self._artifact_steps_left <= 0:
+            if self.rng.random() >= prob:
+                return vitals
+            self._artifact_steps_left = int(self.rng.integers(1, 3))
+            self._artifact_kind = str(self.rng.choice(kinds))
+            if self._artifact_kind == "spo2":
+                self._artifact_offset = -float(self.rng.uniform(6.5, 9.5))
+            elif self._artifact_kind == "heart_rate":
+                self._artifact_offset = float(self.rng.uniform(28.0, 42.0))
+            elif self._artifact_kind == "respiratory_rate":
+                self._artifact_offset = float(self.rng.uniform(6.0, 10.0))
+            else:
+                self._artifact_offset = float(self.rng.uniform(30.0, 48.0))
+
+        observed = vitals.copy()
+        kind = self._artifact_kind
+        if kind == "spo2":
+            observed["spo2"] = float(max(88.5, observed["spo2"] + self._artifact_offset))
+        elif kind == "heart_rate":
+            observed["heart_rate"] = float(min(143.0, observed["heart_rate"] + self._artifact_offset))
+        elif kind == "respiratory_rate":
+            observed["respiratory_rate"] = float(min(36.0, observed["respiratory_rate"] + self._artifact_offset))
+        elif kind == "systolic_bp":
+            observed["systolic_bp"] = float(min(220.0, observed["systolic_bp"] + self._artifact_offset))
+
+        self._artifact_steps_left -= 1
+        return observed
+
     def tick(self) -> None:
         self.timestep += 1
         self.current_activity = int(self.rng.choice([0, 1, 2, 3, 4], p=self.activity_weights))
@@ -225,8 +320,16 @@ class PatientSimulator:
         vitals = self._smooth_transition(vitals, smoothing=smoothing)
         vitals = self._clip_vitals(vitals)
 
+        # Keep true smoothed physiology inside STABLE bounds outside crisis.
+        if (
+            self.patient_type in ("hypertensive", "post_op")
+            and self.deterioration_severity == 0.0
+        ):
+            vitals["heart_rate"] = float(min(143.0, vitals["heart_rate"]))
+            vitals["spo2"] = float(max(88.5, vitals["spo2"]))
+
         self.last_vitals = vitals.copy()
-        self.current_vitals = vitals.copy()
+        self.current_vitals = self._clip_vitals(self._maybe_apply_sensor_artifact(vitals))
 
     def reset(
         self,
