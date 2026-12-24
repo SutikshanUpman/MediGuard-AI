@@ -22,12 +22,18 @@ def _load_best_rl_agent(task: str, models_dir: Path = Path("models")):
     records in ``deterioration_last_eval.json`` (avoiding early VERIFY-spam
     checkpoints); for other tasks, uses ``best_val_reward`` from ``reports/ppo``.
     """
-    from agents.rl_agent import RLPolicyAgent
+    from agents.rl_agent import RLPolicyAgent, resolve_checkpoint
 
     reports_dir = Path("reports") / "ppo"
     candidates = sorted(models_dir.glob(f"{task}/seed_*/best.pt"))
     if not candidates:
-        raise FileNotFoundError(f"No PPO checkpoint found under {models_dir / task}")
+        remote_ckpt = resolve_checkpoint(task, models_dir=models_dir)
+        if remote_ckpt is None:
+            raise FileNotFoundError(
+                f"No PPO checkpoint found under {models_dir / task} "
+                "(set MEDIGUARD_HF_MODEL_REPO to fetch weights from Hugging Face Hub)."
+            )
+        return RLPolicyAgent(remote_ckpt, device="cpu"), str(remote_ckpt)
 
     # Prefer the seed with highest clean validation reward in reports/ppo if available.
     best_ckpt = candidates[0]

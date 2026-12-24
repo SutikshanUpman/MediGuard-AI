@@ -1,9 +1,10 @@
-"""Inference wrapper for trained PyTorch PPO checkpoints."""
+"""Inference wrapper and local/HF Hub loader for trained PyTorch PPO checkpoints."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -28,6 +29,70 @@ def build_model_from_config(config: Dict) -> torch.nn.Module:
         num_actions=num_actions,
         hidden_dim=hidden_dim,
     )
+
+
+BEST_SEEDS: Dict[str, str] = {
+    # Matches highest clean validation metric per task in eval._load_best_rl_agent:
+    # suppression -> seed_2 (best_val_score=0.8477),
+    # deterioration -> seed_0 (promoted last.pt, test50_reward=0.6853),
+    # triage -> seed_0 (best_val_score=0.9056).
+    "suppression": "seed_2",
+    "deterioration": "seed_0",
+    "triage": "seed_0",
+}
+
+
+def resolve_checkpoint(
+    task: str,
+    models_dir: Path = Path("models"),
+    hf_repo: Optional[str] = None,
+) -> Optional[Path]:
+    """
+    Resolve the best PPO checkpoint path for ``task``:
+      1. Local ``models/{task}/{BEST_SEEDS[task]}/best.pt``, then ``seed_0``,
+         then first sorted ``seed_*/best.pt``.
+      2. Optional ``MEDIGUARD_HF_MODEL_REPO`` on Hugging Face Hub, trying
+         ``{task}/{best_seed}/best.pt`` (and ``models/...`` prefix) first,
+         then standardized ``seed_0/best.pt`` / ``{task}/best.pt`` fallbacks.
+    Returns ``None`` if neither local weights nor an HF Hub repo are available.
+    """
+    best_seed = BEST_SEEDS.get(task, "seed_0")
+    local_candidates = [
+        models_dir / task / best_seed / "best.pt",
+        models_dir / task / "seed_0" / "best.pt",
+    ]
+    for cand in local_candidates:
+        if cand.exists():
+            return cand
+
+    candidates = sorted(models_dir.glob(f"{task}/seed_*/best.pt"))
+    if candidates:
+        return candidates[0]
+
+    repo_id = (hf_repo if hf_repo is not None else os.getenv("MEDIGUARD_HF_MODEL_REPO", "")).strip()
+    if not repo_id:
+        return None
+
+    try:
+        from huggingface_hub import hf_hub_download
+    except ImportError:
+        return None
+
+    hub_filenames = [
+        f"{task}/{best_seed}/best.pt",
+        f"models/{task}/{best_seed}/best.pt",
+    ]
+    if best_seed != "seed_0":
+        hub_filenames.extend([f"{task}/seed_0/best.pt", f"models/{task}/seed_0/best.pt"])
+    hub_filenames.append(f"{task}/best.pt")
+
+    for filename in hub_filenames:
+        try:
+            downloaded = hf_hub_download(repo_id=repo_id, filename=filename)
+            return Path(downloaded)
+        except Exception:
+            continue
+    return None
 
 
 class RLPolicyAgent:
