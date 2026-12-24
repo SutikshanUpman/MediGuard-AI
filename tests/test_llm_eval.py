@@ -68,6 +68,29 @@ def test_llm_agent_groq_payload_and_retry_429(monkeypatch):
     assert req["response_format"] == {"type": "json_object"}
 
 
+def test_llm_agent_fail_fast_on_daily_or_long_429(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("agents.llm_agent.time.sleep", lambda s: sleeps.append(s))
+    env = MediGuardEnv("suppression", seed=42)
+    env.reset()
+
+    fake_long = _FakeClient(
+        [_FakeResp(429, {"error": "limit"}, headers={"retry-after": "3600"})]
+    )
+    ag1 = LLMAgent(provider="groq", api_key="test-key", min_interval=0.0, client=fake_long)
+    with pytest.raises(RuntimeError, match="retry-after='3600'"):
+        ag1.act("suppression", env.get_feature_summary())
+    assert sleeps == []
+
+    fake_rpd = _FakeClient(
+        [_FakeResp(429, {"error": "Rate limit reached: requests per day (RPD) exceeded"})]
+    )
+    ag2 = LLMAgent(provider="groq", api_key="test-key", min_interval=0.0, client=fake_rpd)
+    with pytest.raises(RuntimeError, match="daily/long quota"):
+        ag2.act("suppression", env.get_feature_summary())
+    assert sleeps == []
+
+
 def test_llm_prompt_clinical_units_and_no_leakage():
     env = MediGuardEnv("deterioration", seed=42)
     env.reset()

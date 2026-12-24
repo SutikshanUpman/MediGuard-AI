@@ -292,15 +292,31 @@ class LLMAgent:
                     self.api_errors += 1
                     raise RuntimeError(f"HTTP 400 from {self.provider}: {resp.text[:300]}")
 
-                if status == 429 and attempt < self.max_retries:
-                    self.rate_limit_retries += 1
-                    wait = _retry_after_seconds(resp.headers, attempt)
-                    print(
-                        f"[LLM] HTTP 429 — sleeping {wait:.1f}s (retry {attempt + 1}/{self.max_retries})",
-                        flush=True,
-                    )
-                    time.sleep(wait)
-                    continue
+                if status == 429:
+                    body_low = (resp.text or "").lower()
+                    raw_ra = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+                    ra_val: Optional[float] = None
+                    if raw_ra is not None:
+                        try:
+                            ra_val = float(raw_ra)
+                        except ValueError:
+                            ra_val = None
+                    is_daily = any(tok in body_low for tok in ("per day", "rpd", "tpd", "daily"))
+                    if is_daily or (ra_val is not None and ra_val > 60.0):
+                        self.api_errors += 1
+                        raise RuntimeError(
+                            f"HTTP 429 daily/long quota limit from {self.provider} "
+                            f"(retry-after={raw_ra!r}): {resp.text[:400]}"
+                        )
+                    if attempt < self.max_retries:
+                        self.rate_limit_retries += 1
+                        wait = _retry_after_seconds(resp.headers, attempt)
+                        print(
+                            f"[LLM] HTTP 429 — sleeping {wait:.1f}s (retry {attempt + 1}/{self.max_retries})",
+                            flush=True,
+                        )
+                        time.sleep(wait)
+                        continue
 
                 if status >= 400:
                     self.api_errors += 1
