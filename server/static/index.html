@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>MediGuard-AI — ICU Monitor</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2' fill='%23090B0C'/%3E%3Cpolyline points='1,9 4,9 6,4 8,12 10,8 12,9 15,9' fill='none' stroke='%2322C55E' stroke-width='1.6'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+  <div class="console-shell">
+    <header class="top-bar">
+      <div class="brand-group">
+        <span class="brand-name">MediGuard-AI</span>
+        <span class="brand-sub">ICU Alarm Suppression &amp; Triage</span>
+      </div>
+      <div class="header-telemetry">
+        <div class="ht-item"><span class="ht-k">Task</span><span id="hdr-task" class="ht-v mono">deterioration</span></div>
+        <div class="ht-sep" aria-hidden="true"></div>
+        <div class="ht-item"><span class="ht-k">Step</span><span id="hdr-step" class="ht-v mono">00/60</span></div>
+        <div class="ht-sep" aria-hidden="true"></div>
+        <div class="ht-item"><span class="ht-k">Agent</span><span id="hdr-agent" class="ht-v">RL Agent (PPO)</span></div>
+        <div class="ht-sep" aria-hidden="true"></div>
+        <div class="ht-item"><span class="ht-k">Latency</span><span id="hdr-lat" class="ht-v mono">--</span></div>
+        <button id="btn-ref" type="button" class="btn btn-ghost" aria-expanded="false" aria-controls="ref-drawer">Reference</button>
+      </div>
+    </header>
+
+    <section class="control-bar" aria-label="Simulation controls">
+      <div class="ctrl-group">
+        <label class="ctrl-field" for="sel-task">
+          <span class="ctrl-lbl">Task</span>
+          <select id="sel-task" class="ctrl-input">
+            <option value="suppression">suppression</option>
+            <option value="deterioration" selected>deterioration</option>
+            <option value="triage">triage</option>
+          </select>
+        </label>
+        <label class="ctrl-field" for="sel-agent">
+          <span class="ctrl-lbl">Agent</span>
+          <select id="sel-agent" class="ctrl-input">
+            <option value="RL Agent (PPO)" selected>RL Agent (PPO)</option>
+            <option value="Rule-Based">Rule-Based</option>
+            <option value="Groq LLM">Groq LLM</option>
+            <option value="Manual">Manual</option>
+          </select>
+        </label>
+        <label class="ctrl-field" for="inp-seed">
+          <span class="ctrl-lbl">Seed</span>
+          <input id="inp-seed" class="ctrl-input ctrl-seed mono" type="number" value="30000" step="1">
+        </label>
+        <label class="ctrl-check" for="chk-rand">
+          <input id="chk-rand" type="checkbox" checked>
+          <span>Randomize</span>
+        </label>
+      </div>
+      <div class="ctrl-actions">
+        <button id="btn-reset" type="button" class="btn btn-secondary" title="Reset episode (R)">Reset</button>
+        <button id="btn-step" type="button" class="btn btn-primary" title="Advance 1 step (Space)">Step +1</button>
+        <button id="btn-step10" type="button" class="btn btn-secondary">Step +10</button>
+        <button id="btn-play" type="button" class="btn btn-secondary" title="Play / Pause (P)">Play</button>
+        <button id="btn-run" type="button" class="btn btn-secondary">Run Full</button>
+      </div>
+    </section>
+
+    <section id="manual-bar" class="manual-bar hidden" aria-label="Manual action input">
+      <div id="manual-single" class="manual-inner">
+        <span class="ctrl-lbl">Manual action</span>
+        <div class="seg-group" role="radiogroup" aria-label="Single-patient manual action">
+          <button type="button" class="seg-btn" data-action="IGNORE">IGNORE</button>
+          <button type="button" class="seg-btn active" data-action="VERIFY">VERIFY</button>
+          <button type="button" class="seg-btn" data-action="ALERT">ALERT</button>
+        </div>
+        <span class="manual-hint">Applies on next Step +1 / Space.</span>
+      </div>
+      <div id="manual-triage" class="manual-inner hidden">
+        <span class="ctrl-lbl">Manual ward actions</span>
+        <div class="triage-sel-row">
+          <label class="triage-sel">P0 <select id="man-p0" class="ctrl-input mono"><option value="0">IGNORE</option><option value="1">VERIFY</option><option value="2">ALERT</option></select></label>
+          <label class="triage-sel">P1 <select id="man-p1" class="ctrl-input mono"><option value="0">IGNORE</option><option value="1">VERIFY</option><option value="2">ALERT</option></select></label>
+          <label class="triage-sel">P2 <select id="man-p2" class="ctrl-input mono"><option value="0">IGNORE</option><option value="1" selected>VERIFY</option><option value="2">ALERT</option></select></label>
+          <label class="triage-sel">P3 <select id="man-p3" class="ctrl-input mono"><option value="0">IGNORE</option><option value="1">VERIFY</option><option value="2">ALERT</option></select></label>
+        </div>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <section class="pane-left">
+        <!-- Single-patient view (suppression & deterioration) -->
+        <div id="single-view" class="view-stack">
+          <div class="panel numerics-panel">
+            <div class="numerics-grid" id="numerics-grid">
+              <div class="num-cell" data-ch="hr">
+                <div class="num-head"><span class="ch-bar ch-hr"></span><span class="num-lbl">HR</span><span class="num-unit">bpm</span></div>
+                <div id="v-hr" class="num-val mono c-hr">--</div>
+                <div id="d-hr" class="num-delta mono">--</div>
+              </div>
+              <div class="num-cell" data-ch="bp">
+                <div class="num-head"><span class="ch-bar ch-bp"></span><span class="num-lbl">NIBP</span><span class="num-unit">mmHg</span></div>
+                <div id="v-bp" class="num-val mono c-bp">--</div>
+                <div id="d-bp" class="num-delta mono">--</div>
+              </div>
+              <div class="num-cell" data-ch="spo2">
+                <div class="num-head"><span class="ch-bar ch-spo2"></span><span class="num-lbl">SpO2</span><span class="num-unit">%</span></div>
+                <div id="v-spo2" class="num-val mono c-spo2">--</div>
+                <div id="d-spo2" class="num-delta mono">--</div>
+              </div>
+              <div class="num-cell" data-ch="rr">
+                <div class="num-head"><span class="ch-bar ch-silver"></span><span class="num-lbl">RR</span><span class="num-unit">/min</span></div>
+                <div id="v-rr" class="num-val mono c-silver">--</div>
+                <div id="d-rr" class="num-delta mono">--</div>
+              </div>
+              <div class="num-cell" data-ch="temp">
+                <div class="num-head"><span class="ch-bar ch-silver"></span><span class="num-lbl">Temp</span><span class="num-unit">C</span></div>
+                <div id="v-temp" class="num-val mono c-silver">--</div>
+                <div id="d-temp" class="num-delta mono">--</div>
+              </div>
+              <div class="num-cell num-cell-ctx">
+                <div class="num-head"><span class="num-lbl">Context</span><span class="num-unit">causal Δ</span></div>
+                <div id="v-act" class="num-val-ctx">Resting</div>
+                <div id="d-bdelta" class="num-delta mono">delta 0.000</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel wave-panel">
+            <div class="panel-head">
+              <span class="panel-title">Synchronized telemetry</span>
+              <div class="wave-legend">
+                <span class="leg-item"><span class="leg-swatch leg-hr"></span>HR</span>
+                <span class="leg-item"><span class="leg-swatch leg-spo2"></span>SpO2</span>
+                <span class="leg-item"><span class="leg-swatch leg-bp"></span>SysBP</span>
+                <span class="leg-item"><span class="leg-swatch leg-dash"></span>15-step median</span>
+                <span class="leg-item"><span class="leg-swatch leg-verify"></span>Verify</span>
+                <span class="leg-item"><span class="leg-swatch leg-alert"></span>Alert</span>
+              </div>
+            </div>
+            <div id="wave-cursor-bar" class="cursor-bar mono">Hover waveform to scrub steps 0–60.</div>
+            <div id="waveform-stack" class="waveform-stack"></div>
+          </div>
+        </div>
+
+        <!-- 4-bed triage ward view -->
+        <div id="triage-view" class="view-stack hidden">
+          <div class="panel ward-panel">
+            <div class="panel-head">
+              <span class="panel-title">Ward beds (P0–P3)</span>
+              <span class="panel-note">Causal deltas vs. 15-step rolling median</span>
+            </div>
+            <div class="table-scroll">
+              <table class="ward-table">
+                <thead>
+                  <tr>
+                    <th>Bed</th>
+                    <th>Activity</th>
+                    <th>HR bpm</th>
+                    <th>SpO2 %</th>
+                    <th>NIBP mmHg</th>
+                    <th>RR</th>
+                    <th>Temp C</th>
+                    <th>Delta</th>
+                    <th>Trend</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="ward-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel wave-panel">
+            <div class="panel-head">
+              <span class="panel-title">4-bed deviation &amp; alarm timeline</span>
+              <div class="wave-legend">
+                <span class="leg-item"><span class="leg-swatch leg-silver"></span>baseline_delta</span>
+                <span class="leg-item"><span class="leg-swatch leg-verify"></span>Verify</span>
+                <span class="leg-item"><span class="leg-swatch leg-alert"></span>Alert</span>
+              </div>
+            </div>
+            <div id="triage-cursor-bar" class="cursor-bar mono">Hover timeline to inspect all 4 beds at any step.</div>
+            <div id="triage-timeline" class="waveform-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="pane-right">
+        <div class="panel decision-panel">
+          <div class="panel-head">
+            <span class="panel-title">Active decision</span>
+            <span id="dec-lat" class="panel-note mono">-- ms</span>
+          </div>
+          <div id="inline-notice" class="notice-banner hidden" role="status"></div>
+          <div id="dec-action-area" class="dec-action-area">
+            <span class="action-tag tag-idle">READY</span>
+          </div>
+          <div id="dec-reason" class="dec-reason">Initialized on step 0. Advance to inspect policy decisions.</div>
+          <div id="prob-area" class="prob-area"></div>
+        </div>
+
+        <div class="panel score-panel">
+          <div class="panel-head">
+            <span class="panel-title">Episode telemetry &amp; score</span>
+            <span id="ep-status" class="panel-note mono">active</span>
+          </div>
+          <div class="metric-grid">
+            <div class="metric-box">
+              <span class="metric-k">Step reward</span>
+              <span id="m-step-r" class="metric-v mono">--</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-k">Mean reward</span>
+              <span id="m-mean-r" class="metric-v mono">--</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-k">Task score</span>
+              <span id="m-score" class="metric-v mono">--</span>
+            </div>
+          </div>
+          <div id="submetric-grid" class="submetric-grid"></div>
+        </div>
+
+        <div class="panel log-panel">
+          <div class="panel-head">
+            <span class="panel-title">Alarm &amp; event strip</span>
+            <span id="ev-count" class="panel-note mono">0 events</span>
+          </div>
+          <div class="log-head mono">
+            <span>Step</span>
+            <span>Activity / shift</span>
+            <span>Action</span>
+            <span>Rwd</span>
+            <span>ms</span>
+          </div>
+          <div id="event-list" class="event-list">
+            <div class="event-empty">No actions stepped yet.</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <div id="ref-drawer" class="ref-drawer hidden" role="region" aria-label="Reference documentation">
+      <div class="ref-head">
+        <span class="panel-title">Clinical reference, reward rules, and OpenEnv API</span>
+        <button id="btn-ref-close" type="button" class="btn btn-ghost">Close</button>
+      </div>
+      <div class="ref-grid">
+        <div class="ref-col">
+          <div class="ref-sub">Reward table (strict 3-action optimality)</div>
+          <table class="ref-table mono">
+            <thead>
+              <tr><th>Action</th><th>STABLE</th><th>BORDERLINE</th><th>EMERGENCY</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>0 IGNORE</td><td>+0.2</td><td>-0.2</td><td>-1.0</td></tr>
+              <tr><td>1 VERIFY</td><td>-0.1</td><td>+0.7</td><td>+0.3</td></tr>
+              <tr><td>2 ALERT</td><td>-0.5</td><td>+0.2</td><td>+1.0</td></tr>
+            </tbody>
+          </table>
+          <p class="ref-copy">Activity multipliers: eating 0.40x, walking 0.50x, distressed 1.25x, falling 1.60x. False-alarm fatigue triggers only when ALERT on STABLE exceeds 5 in the last 30 steps (scales positive rewards by 0.6x; penalties never softened). Personalization bonus: +0.2 for IGNORE on STABLE after step 20.</p>
+        </div>
+        <div class="ref-col">
+          <div class="ref-sub">Task grader formulas &amp; shortcuts</div>
+          <p class="ref-copy"><strong>suppression:</strong> F1 harmonic mean of sensitivity and specificity (VERIFY ideal on BORDERLINE, 0.7 FP on STABLE).</p>
+          <p class="ref-copy"><strong>deterioration:</strong> 0.40 × borderline_detect (first VERIFY/ALERT at step ≥ borderline_onset) + 0.60 × emergency_escalate (first ALERT at step ≥ emergency_onset), 15-step delay window, minus false-ALERT penalty (&gt;8% on STABLE).</p>
+          <p class="ref-copy"><strong>triage:</strong> 0.50 × tie-aware NDCG@4 + 0.30 × ALERT-F1 + 0.20 × responsiveness minus concentration (differentiable steps only) and hesitation penalties.</p>
+          <p class="ref-copy mono">Keys: R Reset · Space Step +1 · P Play/Pause · Esc Close / unlock cursor</p>
+        </div>
+        <div class="ref-col">
+          <div class="ref-sub">OpenEnv REST endpoints</div>
+          <pre class="ref-pre mono">curl -s http://127.0.0.1:7860/health
+curl -s -X POST http://127.0.0.1:7860/reset \
+  -H "Content-Type: application/json" \
+  -d '{"task":"deterioration","seed":30000,"randomize":true}'
+curl -s -X POST http://127.0.0.1:7860/step \
+  -H "Content-Type: application/json" \
+  -d '{"action":0}'
+curl -s http://127.0.0.1:7860/state
+curl -s http://127.0.0.1:7860/score</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="/static/console.js"></script>
+</body>
+</html>
